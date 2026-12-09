@@ -86,7 +86,7 @@ export class Tools {
 
 // ---------------- 選取 ----------------
 class SelectTool {
-  constructor(t) { this.t = t; this.id = 'select'; this.hint = '點選物件（Shift 多選）・拖曳物件可移動・拖曳箭頭移動、拖曳圓環旋轉・拖曳空白處旋轉視角・中鍵平移・滾輪縮放'; }
+  constructor(t) { this.t = t; this.id = 'select'; this.hint = '點選物件（Shift 多選）・拖曳物件可移動・拖曳箭頭移動、拖曳圓環旋轉・左鍵拖曳空白處框選・右鍵旋轉視角・中鍵平移・滾輪縮放'; }
   click(ev) {
     const { doc, vp } = this.t;
     const hit = vp.pick(ev);

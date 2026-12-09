@@ -211,7 +211,12 @@ export class MoveRotateGizmo {
     const tool = vp.app?.tools?.tool;
     if (!tool || tool.id !== 'select') return;
     const hit = vp.pick(e, { sketches: true });
-    if (!hit || hit.item.locked) return;
+    if (!hit) {
+      // 空白處左鍵拖曳：框選
+      if (!vp.navMode) this.drag = { type: 'marquee', x: e.clientX, y: e.clientY, moved: false, add: e.shiftKey || e.ctrlKey || e.metaKey };
+      return;
+    }
+    if (hit.item.locked) return;
     let sel = vp.doc.selection;
     if (!sel.includes(hit.item.id)) {
       if (e.shiftKey || e.ctrlKey || e.metaKey) return;
@@ -231,6 +236,7 @@ export class MoveRotateGizmo {
     }
     if (!d.moved && Math.hypot(e.clientX - d.x, e.clientY - d.y) < 4) return;
     d.moved = true;
+    if (d.type === 'marquee') return this.drawMarquee(d, e);
     const vp = this.vp;
     let value;
     if (d.type === 'move') {
@@ -277,6 +283,7 @@ export class MoveRotateGizmo {
     this.drag = null;
     this.vp.controls.enabled = true;
     this.vp.renderer.domElement.style.cursor = '';
+    if (d.type === 'marquee') { if (d.moved) this.finishMarquee(d, e); return; }
     if (d.type === 'plane') {
       if (d.moved) this.commit();
       return;
@@ -291,6 +298,39 @@ export class MoveRotateGizmo {
     if (type === 'uniform') return 100;
     return 0;
   }
+  // ---------- 框選 ----------
+  drawMarquee(d, e) {
+    if (!this.mq) { this.mq = document.createElement('div'); this.mq.className = 'marquee'; this.vp.container.appendChild(this.mq); }
+    const r = this.vp.container.getBoundingClientRect();
+    const x0 = Math.min(d.x, e.clientX), x1 = Math.max(d.x, e.clientX), y0 = Math.min(d.y, e.clientY), y1 = Math.max(d.y, e.clientY);
+    Object.assign(this.mq.style, { display: 'block', left: x0 - r.left + 'px', top: y0 - r.top + 'px', width: x1 - x0 + 'px', height: y1 - y0 + 'px' });
+    this.mq.classList.toggle('cross', e.clientX < d.x);
+  }
+  finishMarquee(d, e) {
+    if (this.mq) this.mq.style.display = 'none';
+    const vp = this.vp, cam = vp.camera, rc = vp.renderer.domElement.getBoundingClientRect();
+    const x0 = Math.min(d.x, e.clientX), x1 = Math.max(d.x, e.clientX), y0 = Math.min(d.y, e.clientY), y1 = Math.max(d.y, e.clientY);
+    const crossing = e.clientX < d.x; // 右往左：碰到就選；左往右：完全框住才選
+    const ids = [];
+    const v = new THREE.Vector3();
+    for (const it of vp.doc.items) {
+      if (it.visible === false || it.locked) continue;
+      const b = vp.worldBox([it]);
+      if (b.isEmpty()) continue;
+      let ax = Infinity, ay = Infinity, bx = -Infinity, by = -Infinity;
+      for (let i = 0; i < 8; i++) {
+        v.set(i & 1 ? b.max.x : b.min.x, i & 2 ? b.max.y : b.min.y, i & 4 ? b.max.z : b.min.z).project(cam);
+        const sx = rc.left + (v.x + 1) / 2 * rc.width, sy = rc.top + (1 - v.y) / 2 * rc.height;
+        ax = Math.min(ax, sx); bx = Math.max(bx, sx); ay = Math.min(ay, sy); by = Math.max(by, sy);
+      }
+      const inside = ax >= x0 && bx <= x1 && ay >= y0 && by <= y1;
+      const touch = ax <= x1 && bx >= x0 && ay <= y1 && by >= y0;
+      if (crossing ? touch : inside) ids.push(it.id);
+    }
+    const sel = vp.app.expandGroup(ids);
+    vp.doc.select(d.add ? [...new Set([...vp.doc.selection, ...sel])] : sel);
+  }
+
   // 滑鼠停在把手上直接打數字
   typeOnHover(ch, e) {
     const h = this.hover;

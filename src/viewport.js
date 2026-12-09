@@ -31,7 +31,7 @@ export class Viewport {
     this.persp.position.set(160, -220, 170);
 
     this.controls = new OrbitControls(this.camera, r.domElement);
-    this.controls.mouseButtons = { LEFT: THREE.MOUSE.ROTATE, MIDDLE: THREE.MOUSE.PAN, RIGHT: THREE.MOUSE.ROTATE };
+    this.controls.mouseButtons = { LEFT: -1, MIDDLE: THREE.MOUSE.PAN, RIGHT: THREE.MOUSE.ROTATE }; // 左鍵框選、右鍵旋轉、中鍵平移
     this.controls.enableDamping = true;
     this.controls.dampingFactor = 0.15;
     this.controls.zoomToCursor = true;
@@ -210,7 +210,7 @@ export class Viewport {
   setNavMode(mode) {
     this.navMode = mode;
     const M = THREE.MOUSE;
-    this.controls.mouseButtons.LEFT = mode === 'pan' ? M.PAN : mode === 'zoom' ? M.DOLLY : M.ROTATE;
+    this.controls.mouseButtons.LEFT = mode === 'pan' ? M.PAN : mode === 'zoom' ? M.DOLLY : mode === 'orbit' ? M.ROTATE : -1;
   }
   screenshot() {
     this.renderer.render(this.scene, this.camera);
