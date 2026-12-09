@@ -1,0 +1,24 @@
+# 開發分支（claude/**）有新提交時，自動同步到 main，並重新發布 GitHub Pages
+name: 同步到 main
+
+on:
+  push:
+    branches: ['claude/**']
+
+permissions:
+  contents: write
+  actions: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: 推送到 main（只做快轉合併，不覆蓋 main 上的其他修改）
+        run: git push origin HEAD:refs/heads/main
+      - name: 重新發布網頁版
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh workflow run pages.yml --ref main

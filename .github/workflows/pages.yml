@@ -3,7 +3,7 @@ name: 發布網頁版 (GitHub Pages)
 
 on:
   push:
-    branches: [main, master, 'claude/**']
+    branches: [main]
   workflow_dispatch:
 
 permissions:
