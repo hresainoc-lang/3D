@@ -4,6 +4,8 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { TransformControls } from 'three/addons/controls/TransformControls.js';
 import { CSS2DRenderer, CSS2DObject } from 'three/addons/renderers/CSS2DRenderer.js';
 import { getGeometry } from './geom.js';
+import { MoveRotateGizmo } from './gizmo.js';
+import { ViewCube } from './viewcube.js';
 
 THREE.Object3D.DEFAULT_UP.set(0, 0, 1);
 
@@ -15,7 +17,8 @@ export class Viewport {
 
     const r = (this.renderer = new THREE.WebGLRenderer({ antialias: true }));
     r.setPixelRatio(Math.min(window.devicePixelRatio, 2));
-    r.setClearColor(0xeef2f6);
+    r.setClearColor(0xe9eaec);
+    r.domElement.className = 'gl';
     container.appendChild(r.domElement);
     this.labelRenderer = new CSS2DRenderer();
     this.labelRenderer.domElement.className = 'label-layer';
@@ -28,7 +31,7 @@ export class Viewport {
     this.persp.position.set(160, -220, 170);
 
     this.controls = new OrbitControls(this.camera, r.domElement);
-    this.controls.mouseButtons = { LEFT: null, MIDDLE: THREE.MOUSE.PAN, RIGHT: THREE.MOUSE.ROTATE };
+    this.controls.mouseButtons = { LEFT: THREE.MOUSE.ROTATE, MIDDLE: THREE.MOUSE.PAN, RIGHT: THREE.MOUSE.ROTATE };
     this.controls.enableDamping = true;
     this.controls.dampingFactor = 0.15;
     this.controls.zoomToCursor = true;
@@ -67,7 +70,10 @@ export class Viewport {
       else this.endGizmo();
     });
     this.tc.addEventListener('objectChange', () => this.applyGizmo());
-    this.gizmoMode = 'translate';
+    this.gizmoMode = 'move';
+    this.gizmo = new MoveRotateGizmo(this);
+    this.viewcube = new ViewCube(this);
+    this.showEdges = true;
     this.snap = 1;
     this.rotSnap = 15;
 
@@ -79,13 +85,16 @@ export class Viewport {
     const loop = () => {
       requestAnimationFrame(loop);
       this.controls.update();
+      this.gizmo.frame();
       r.render(this.scene, this.camera);
+      this.viewcube.render();
       this.labelRenderer.render(this.scene, this.camera);
     };
     loop();
   }
 
   buildGrid() {
+    this.workplane.traverse((o) => o.isCSS2DObject && o.element.remove());
     this.workplane.clear();
     const S = this.gridSize, h = S / 2;
     const minor = [], major = [];
@@ -101,20 +110,33 @@ export class Viewport {
       l.raycast = () => {};
       return l;
     };
-    this.workplane.add(mk(minor, 0x7fa7c9, 0.25), mk(major, 0x4d7fae, 0.55));
+    if (!this.showGrid && this.showGrid !== undefined) return;
+    this.workplane.add(mk(minor, 0x5ec8e8, 0.35), mk(major, 0x2fb3de, 0.7));
     const plate = new THREE.Mesh(
       new THREE.PlaneGeometry(S, S),
-      new THREE.MeshBasicMaterial({ color: 0xd7e7f5, transparent: true, opacity: 0.55, side: THREE.DoubleSide, depthWrite: false }),
+      new THREE.MeshBasicMaterial({ color: 0xdff1f8, transparent: true, opacity: 0.6, side: THREE.DoubleSide, depthWrite: false }),
     );
     plate.position.z = -0.02;
     plate.raycast = () => {};
     this.workplane.add(plate);
     const border = new THREE.LineSegments(
       new THREE.EdgesGeometry(new THREE.PlaneGeometry(S, S)),
-      new THREE.LineBasicMaterial({ color: 0x2f6aa0 }),
+      new THREE.LineBasicMaterial({ color: 0x1aa3d4 }),
     );
     border.raycast = () => {};
     this.workplane.add(border);
+    // 刻度數字（每 25mm）
+    const step = S >= 400 ? 50 : 25;
+    for (let v = 0; v <= S + 1e-6; v += step) {
+      for (const [x, y] of [[-h + v, -h - 4], [-h - 4, -h + v]]) {
+        const el = document.createElement('div');
+        el.className = 'gridnum';
+        el.textContent = v;
+        const o = new CSS2DObject(el);
+        o.position.set(x, y, 0);
+        this.workplane.add(o);
+      }
+    }
   }
 
   setWorkplane(matrix) {
@@ -155,6 +177,27 @@ export class Viewport {
     this.tc.camera = to;
     return to === this.ortho;
   }
+
+  setViewDir(v) {
+    const t = this.controls.target;
+    const d = Math.max(150, this.camera.position.distanceTo(t));
+    const dir = v.clone().normalize();
+    if (Math.abs(dir.z) > 0.999) dir.y = -0.0001 * Math.sign(dir.z || 1), dir.normalize();
+    this.camera.position.copy(t).addScaledVector(dir, d);
+    this.camera.lookAt(t);
+    this.controls.update();
+  }
+  setNavMode(mode) {
+    this.navMode = mode;
+    const M = THREE.MOUSE;
+    this.controls.mouseButtons.LEFT = mode === 'pan' ? M.PAN : mode === 'zoom' ? M.DOLLY : M.ROTATE;
+  }
+  screenshot() {
+    this.renderer.render(this.scene, this.camera);
+    return this.renderer.domElement.toDataURL('image/png');
+  }
+  setEdges(v) { this.showEdges = v; this.sync(); }
+  setWire(v) { this.wire = v; this.sync(); }
 
   setView(name) {
     const t = this.controls.target;
@@ -266,6 +309,8 @@ export class Viewport {
       m.emissive.set(selected ? 0x553300 : 0x000000);
       rec.edges.material.color.set(selected ? 0xff8c00 : 0x223344);
       rec.edges.material.opacity = selected ? 1 : 0.55;
+      rec.edges.visible = this.showEdges || selected || !!this.wire;
+      m.wireframe = !!this.wire;
       m.needsUpdate = true;
     } else {
       rec.lineMat.color.set(selected ? 0xff8c00 : 0x1565c0);
@@ -317,26 +362,29 @@ export class Viewport {
     this.attachGizmo();
   }
   attachGizmo() {
-    if (this.tc.dragging) return;
+    if (this.tc.dragging || this.gizmo.drag) return;
     const items = this.doc.selected().filter((i) => !i.locked);
-    if (!items.length || !this.gizmoMode || this.gizmoSuspended) { this.tc.detach(); return; }
-    const box = new THREE.Box3();
-    for (const it of items) { const o = this.objects.get(it.id); if (o) box.expandByObject(o.obj); }
-    if (box.isEmpty()) { this.tc.detach(); return; }
-    box.getCenter(this.pivot.position);
+    const off = !items.length || !this.gizmoMode || this.gizmoSuspended;
+    const box = off ? null : this.worldBox(items);
+    if (off || box.isEmpty()) { this.tc.detach(); this.gizmo.update(null); return; }
+    const c = box.getCenter(new THREE.Vector3());
+    if (this.gizmoMode !== 'scale') {
+      this.tc.detach();
+      this.gizmo.update(c);
+      return;
+    }
+    this.gizmo.update(null);
+    this.pivot.position.copy(c);
     this.pivot.scale.set(1, 1, 1);
     if (items.length === 1) {
       const m = new THREE.Matrix4().fromArray(items[0].matrix);
       const p = new THREE.Vector3(), q = new THREE.Quaternion(), s = new THREE.Vector3();
       m.decompose(p, q, s);
       this.pivot.quaternion.copy(q);
-      if (this.gizmoMode === 'rotate' || this.gizmoMode === 'scale') this.pivot.position.copy(box.getCenter(new THREE.Vector3()));
     } else this.pivot.quaternion.identity();
     this.pivot.updateMatrixWorld(true);
-    this.tc.setMode(this.gizmoMode);
-    this.tc.setSpace(items.length === 1 && this.gizmoMode !== 'translate' ? 'local' : 'world');
-    this.tc.setTranslationSnap(this.snap || null);
-    this.tc.setRotationSnap(this.rotSnap ? THREE.MathUtils.degToRad(this.rotSnap) : null);
+    this.tc.setMode('scale');
+    this.tc.setSpace(items.length === 1 ? 'local' : 'world');
     this.tc.setScaleSnap(null);
     this.tc.attach(this.pivot);
   }

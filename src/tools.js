@@ -83,17 +83,16 @@ export class Tools {
 
 // ---------------- 選取 ----------------
 class SelectTool {
-  constructor(t) { this.t = t; this.id = 'select'; this.hint = '左鍵點選物件（Shift 多選）・右鍵拖曳旋轉視角・中鍵或 Shift+右鍵平移・滾輪縮放'; }
+  constructor(t) { this.t = t; this.id = 'select'; this.hint = '點選物件（Shift 多選）・拖曳物件可移動・拖曳箭頭移動、拖曳圓環旋轉・拖曳空白處旋轉視角・中鍵平移・滾輪縮放'; }
   click(ev) {
     const { doc, vp } = this.t;
     const hit = vp.pick(ev);
     if (!hit) { if (!ev.shiftKey) doc.select([]); return; }
-    let id = hit.item.id;
-    if (hit.item.locked && !ev.shiftKey) { doc.select([id]); return; }
+    const ids = this.t.app.expandGroup([hit.item.id]);
     if (ev.shiftKey || ev.ctrlKey || ev.metaKey) {
-      const s = doc.selection.includes(id) ? doc.selection.filter((x) => x !== id) : [...doc.selection, id];
+      const s = doc.selection.includes(hit.item.id) ? doc.selection.filter((x) => !ids.includes(x)) : [...new Set([...doc.selection, ...ids])];
       doc.select(s);
-    } else doc.select([id]);
+    } else doc.select(ids);
   }
   dblclick(ev) {
     const hit = this.t.vp.pick(ev);
@@ -184,6 +183,8 @@ export function sketchContours(shape) {
       for (let i = 0; i <= h; i++) { const t = a + Math.PI / 2 + (i / h) * Math.PI; pts.push([x0 + r * Math.cos(t), y0 + r * Math.sin(t)]); }
       return [pts];
     }
+    case 'free':
+      return shape.contours;
     case 'polyline':
       return [fixCCW(shape.pts.map((p) => [p[0], p[1]]))];
     case 'spline': {
@@ -513,6 +514,42 @@ export class PressPullTool {
     this.cache.clear();
     this.hl.visible = false;
     if (res && +res.dist) this.t.ops.pressPull(r.item, r, +res.dist);
+  }
+  key(ev) { if (ev.key === 'Escape') { this.t.select(); return true; } }
+}
+
+// ---------------- 吸附 ----------------
+export class SnapTool {
+  constructor(t) {
+    this.t = t; this.id = 'snap'; this.suspendGizmo = true;
+    this.hint = '吸附：先點「要移動的物件」的某個面，再點「目標物件」的面，兩個面會貼合在一起・Esc 結束';
+  }
+  start() {
+    this.mark = new THREE.Mesh(new THREE.CircleGeometry(2.5, 24), new THREE.MeshBasicMaterial({ color: 0xff6d00, transparent: true, opacity: 0.7, depthTest: false, side: THREE.DoubleSide }));
+    this.mark.renderOrder = 10; this.mark.visible = false;
+    this.t.vp.overlay.add(this.mark);
+  }
+  move(ev) {
+    const hit = this.t.vp.pick(ev, { sketches: false });
+    this.mark.visible = !!hit?.normal;
+    if (hit?.normal) { this.mark.position.copy(hit.point).addScaledVector(hit.normal, 0.05); this.mark.lookAt(hit.point.clone().add(hit.normal)); }
+  }
+  click(ev) {
+    const hit = this.t.vp.pick(ev, { sketches: false });
+    if (!hit?.normal) return;
+    if (!this.first) {
+      if (hit.item.locked) return this.t.ui.toast('此物件已鎖定', true);
+      const ids = this.t.app.expandGroup([hit.item.id]);
+      this.first = { ids, p: hit.point.clone(), n: hit.normal.clone() };
+      this.t.doc.select(ids);
+      this.t.ui.hint('吸附：現在點選「目標物件」上要貼合的面');
+      return;
+    }
+    if (this.first.ids.includes(hit.item.id)) return this.t.ui.toast('請點選另一個物件');
+    const items = this.first.ids.map((id) => this.t.doc.get(id)).filter(Boolean);
+    this.t.ops.snapFaces(items, this.first.p, this.first.n, hit.point, hit.normal);
+    this.first = null;
+    this.t.select();
   }
   key(ev) { if (ev.key === 'Escape') { this.t.select(); return true; } }
 }

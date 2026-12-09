@@ -1,0 +1,31 @@
+# 下載版：到 GitHub 的 Actions 分頁 →「發布下載版」→ Run workflow，輸入新版本號即可。
+# 已安裝的程式啟動時會自動檢查並下載新版本。
+name: 發布下載版 (Windows)
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: '新版本號（例如 1.0.1，必須比上一版大）'
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: 設定版本號
+        run: npm version ${{ github.event.inputs.version }} --no-git-tag-version --allow-same-version
+      - run: npm run build:single
+      - name: 建置安裝檔並發布到 GitHub Releases
+        run: npx electron-builder --win --publish always
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

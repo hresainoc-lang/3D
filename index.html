@@ -9,17 +9,22 @@
 </head>
 <body>
   <header id="topbar">
-    <div class="brand"><span class="logo">3D</span><span>教學建模</span></div>
-    <nav id="menus"></nav>
-    <div class="spacer"></div>
-    <input id="docname" value="我的作品" title="作品名稱（匯出檔名）" />
+    <div class="appmenu">
+      <button class="amhead" title="檔案選單"><span class="logo">3D</span><span class="amtitle">教學建模<small>3D MODELER</small></span><span class="amcaret">⌄</span></button>
+    </div>
+    <div id="tools"></div>
+    <div class="tright">
+      <input id="docname" value="我的作品" title="作品名稱（匯出檔名）" />
+      <button id="helpbtn" class="qbtn" title="使用說明">?</button>
+    </div>
   </header>
   <main>
     <div id="viewport">
-      <div id="viewbar"></div>
+      <div id="hint"></div>
       <div id="loading">載入幾何引擎中…</div>
     </div>
     <aside id="side">
+      <button id="sidetoggle" title="收合／展開屬性面板">›</button>
       <section>
         <h3>屬性</h3>
         <div id="props"><p class="muted">尚未選取物件</p></div>
@@ -30,14 +35,6 @@
       </section>
     </aside>
   </main>
-  <footer id="statusbar">
-    <span id="hint"></span>
-    <div class="spacer"></div>
-    <label>移動吸附 <select id="snap"><option value="0">關</option><option>0.1</option><option>0.5</option><option selected>1</option><option>2</option><option>5</option><option>10</option></select> mm</label>
-    <label>旋轉吸附 <select id="rotsnap"><option value="0">關</option><option>5</option><option selected>15</option><option>45</option><option>90</option></select>°</label>
-    <label>曲面精細度 <select id="quality"><option value="24">低</option><option value="48" selected>中</option><option value="96">高</option></select></label>
-    <label>平台 <select id="gridsize"><option value="150">150</option><option value="200" selected>200</option><option value="256">256</option><option value="300">300</option><option value="500">500</option></select> mm</label>
-  </footer>
   <div id="dialog" hidden></div>
   <div id="toasts"></div>
   <script type="module" src="/src/main.js"></script>

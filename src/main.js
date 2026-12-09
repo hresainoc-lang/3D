@@ -4,7 +4,8 @@ import { initGeom, PRIMS, PARAM_LABELS, settings, getGeometry, getManifold, text
 import { Doc, PALETTE } from './doc.js';
 import { Viewport } from './viewport.js';
 import { Ops } from './ops.js';
-import { Tools, PlaceTool, SketchTool, MeasureTool, PressPullTool, WorkplaneTool, SKETCH_TYPES, sketchContours } from './tools.js';
+import { Tools, PlaceTool, SketchTool, MeasureTool, PressPullTool, WorkplaneTool, SnapTool, sketchContours } from './tools.js';
+import { ICONS } from './icons.js';
 import { exportSTL, exportOBJ, importMesh, download, pickFile } from './io.js';
 
 const $ = (s) => document.querySelector(s);
@@ -30,7 +31,7 @@ const ui = {
   hint(text) { $('#hint').textContent = text; },
   setActiveTool(id) {
     document.querySelectorAll('[data-tool]').forEach((b) => b.classList.toggle('active', b.dataset.tool === id));
-    document.querySelectorAll('.menu').forEach((m) => m.classList.toggle('active', !!m.querySelector(`[data-tool="${id}"]`) && id !== 'select'));
+    document.querySelectorAll('.tgroup').forEach((g) => g.querySelector('.tmain').classList.toggle('active', !!g.querySelector(`[data-tool="${id}"]`) && id !== 'select'));
   },
   // 非強制對話框：可邊調整邊旋轉視角
   form(title, fields, { help, okText = '確定', wide = false } = {}) {
@@ -87,9 +88,21 @@ const ui = {
 
 // ---------------- 啟動 ----------------
 const doc = new Doc();
+{
+  const c = document.createElement('canvas');
+  if (!(c.getContext('webgl2') || c.getContext('webgl'))) {
+    $('#loading').textContent = '這台電腦的瀏覽器無法顯示 3D（WebGL 未開啟）。請改用新版 Chrome／Edge，或在瀏覽器設定中開啟「使用硬體加速」。';
+    throw new Error('WebGL unavailable');
+  }
+}
 const vp = new Viewport($('#viewport'), doc);
 const ops = new Ops(doc, vp, ui);
 const app = { doc, vp, ops, ui };
+vp.app = app;
+app.expandGroup = (ids) => {
+  const gs = new Set(ids.map((id) => doc.get(id)?.group).filter(Boolean));
+  return [...new Set([...ids, ...doc.items.filter((i) => i.group && gs.has(i.group)).map((i) => i.id)])];
+};
 const tools = new Tools(app);
 app.tools = tools;
 let clipboard = [];
@@ -98,8 +111,10 @@ await initGeom();
 $('#loading').remove();
 
 const thumbs = makeThumbs();
-buildMenus();
-buildViewbar();
+buildToolbar();
+buildNavbar();
+buildGridPanel();
+$('#sidetoggle').onclick = () => { const c = $('#side').classList.toggle('collapsed'); $('#sidetoggle').textContent = c ? '‹' : '›'; };
 doc.on((reason) => {
   if (reason === 'change') vp.sync();
   else vp.sync();
@@ -131,11 +146,11 @@ function makeThumbs() {
   const d = new THREE.DirectionalLight(0xffffff, 1.8); d.position.set(1, -2, 3); scene.add(d);
   const cam = new THREE.PerspectiveCamera(30, 1, 1, 1000);
   const out = {};
-  const mat = new THREE.MeshStandardMaterial({ color: 0x4f8fd6, roughness: 0.5 });
+  const mat = new THREE.MeshStandardMaterial({ color: 0x80868c, roughness: 0.6 });
   for (const kind of Object.keys(PRIMS)) {
     const g = getGeometry({ type: 'prim', kind, params: { ...PRIMS[kind].params } });
     const m = new THREE.Mesh(g.mesh, mat);
-    const e = new THREE.LineSegments(g.edges, new THREE.LineBasicMaterial({ color: 0x223344 }));
+    const e = new THREE.LineSegments(g.edges, new THREE.LineBasicMaterial({ color: 0x33383d }));
     scene.add(m, e);
     const box = new THREE.Box3().setFromObject(m);
     const c = box.getCenter(new THREE.Vector3());
@@ -150,134 +165,189 @@ function makeThumbs() {
   return out;
 }
 
-// ---------------- 選單 ----------------
-function menu(icon, label, content, tool) {
-  const wrap = h('div', { class: 'menu' });
-  const btn = h('button', {}, h('span', { class: 'ic' }, icon), label);
-  const dd = h('div', { class: 'dropdown' });
-  dd.append(...content);
-  btn.onclick = (ev) => {
-    ev.stopPropagation();
-    const open = wrap.classList.contains('open');
-    closeMenus();
-    if (!open) {
-      wrap.classList.add('open');
-      const r = btn.getBoundingClientRect();
-      dd.style.left = Math.min(r.left, window.innerWidth - dd.offsetWidth - 8) + 'px';
-      dd.style.top = r.bottom + 4 + 'px';
-    }
-  };
-  if (tool) btn.dataset.tool = tool;
-  wrap.append(btn, dd);
-  return wrap;
+// ---------------- 工具列（123D 風格：主圖示 + 浮出子工具列） ----------------
+function icon(k) { const sp = h('span', { class: 'ico' }); sp.innerHTML = ICONS[k] || ''; return sp; }
+function ti(k, title, fn, tool) { const b = h('button', { class: 'ti', title, onclick: (e) => { e.stopPropagation(); closeFlyouts(); fn(); } }, k.startsWith('data:') ? h('img', { src: k }) : icon(k)); if (tool) b.dataset.tool = tool; return b; }
+function SEP() { return h('span', { class: 'fsep' }); }
+function closeFlyouts() { document.querySelectorAll('.tgroup.open').forEach((g) => g.classList.remove('open')); }
+document.addEventListener('pointerdown', (e) => { if (!e.target.closest('.tgroup, .appmenu')) { closeFlyouts(); $('.appmenu')?.classList.remove('open'); } });
+function flyGroup(k, label, items) {
+  const g = h('div', { class: 'tgroup' });
+  const main = h('button', { class: 'tmain', title: label }, icon(k), h('span', { class: 'caret' }));
+  const fly = h('div', { class: 'fly' }, h('span', { class: 'flylabel' }, label), ...items);
+  let t;
+  g.onmouseenter = () => { clearTimeout(t); t = setTimeout(() => { closeFlyouts(); g.classList.add('open'); }, 120); };
+  g.onmouseleave = () => { clearTimeout(t); t = setTimeout(() => g.classList.remove('open'), 350); };
+  main.onclick = (e) => { e.stopPropagation(); const o = g.classList.contains('open'); closeFlyouts(); if (!o) g.classList.add('open'); };
+  g.append(main, fly);
+  return g;
 }
-function closeMenus() { document.querySelectorAll('.menu.open').forEach((m) => m.classList.remove('open')); }
-document.addEventListener('click', closeMenus);
-function item(label, fn, kbd, tool) {
-  const b = h('button', { class: 'item', onclick: () => { closeMenus(); fn(); } }, label, kbd ? h('span', { class: 'kbd' }, kbd) : null);
-  if (tool) b.dataset.tool = tool;
-  return b;
-}
-function tbtn(icon, label, fn, title, tool) {
-  const b = h('button', { class: 'tbtn', title: title || label, onclick: fn }, h('span', { class: 'ic' }, icon), label);
-  if (tool) b.dataset.tool = tool;
-  return b;
-}
+function single(k, title, fn, tool) { const b = ti(k, title, fn, tool); b.classList.add('tmain'); return b; }
 
-function buildMenus() {
-  const m = $('#menus');
-  m.append(
-    menu('📁', '檔案', [
-      item('新專案', newProject),
-      item('開啟專案…', openProject, 'Ctrl+O'),
-      item('儲存專案', saveProject, 'Ctrl+S'),
-      h('hr'),
-      item('匯入 STL / OBJ…', importFile),
-      h('hr'),
-      item('匯出 STL（全部，合併成一件）', () => doExport('stl', false)),
-      item('匯出 STL（只匯出選取的）', () => doExport('stl', true)),
-      item('匯出 OBJ（全部）', () => doExport('obj', false)),
-      h('hr'),
-      item('載入範例：名牌鑰匙圈', () => loadSample('keychain')),
-      item('載入範例：花瓶（旋轉成形）', () => loadSample('vase')),
+function buildToolbar() {
+  const T = $('#tools');
+  const prim = (k) => ti(thumbs[k], PRIMS[k].name, () => tools.set(new PlaceTool(tools, k, {})), 'prim-' + k);
+  T.append(
+    single('undo', '復原 (Ctrl+Z)', () => doc.undo()),
+    single('redo', '重做 (Ctrl+Y)', () => doc.redo()),
+    h('span', { class: 'tsep' }),
+    flyGroup('transform', '變換', [
+      ti('move', '移動／旋轉 (T)', () => setGizmo('move')),
+      ti('align', '對齊', alignDialog),
+      SEP(),
+      ti('scale', '縮放 (S)', () => setGizmo('scale')),
+      ti('drop', '落到工作平面 (D)', () => ops.drop()),
+      ti('ruler', '量測 (M)', () => tools.set(new MeasureTool(tools)), 'measure'),
+      ti('snap', '吸附（面貼面）', () => tools.set(new SnapTool(tools)), 'snap'),
     ]),
-    tbtn('↶', '復原', () => doc.undo(), '復原 (Ctrl+Z)'),
-    tbtn('↷', '重做', () => doc.redo(), '重做 (Ctrl+Y)'),
-    menu('🧊', '基本形體', [
-      h('div', { class: 'sub' }, '點選後移動到畫面中放置；可直接放在其他物件表面'),
-      h('div', { class: 'grid' }, Object.entries(PRIMS).map(([k, p]) =>
-        h('button', { 'data-tool': 'prim-' + k, onclick: () => { closeMenus(); tools.set(new PlaceTool(tools, k, {})); } }, h('img', { src: thumbs[k], alt: '' }), p.name))),
+    h('span', { class: 'tsep' }),
+    flyGroup('prims', '基本體', [
+      ...['box', 'sphere', 'cylinder', 'cone', 'torus', 'wedge', 'prism', 'pyramid', 'hemisphere', 'roundbox', 'tube', 'star'].map(prim),
+      SEP(),
+      ti('rect', '矩形草圖', () => startSketch('rect'), 'sketch-rect'),
+      ti('circle', '圓形草圖', () => startSketch('circle'), 'sketch-circle'),
+      ti('ellipse', '橢圓草圖', () => startSketch('ellipse'), 'sketch-ellipse'),
+      ti('polygon', '多邊形草圖', () => startSketch('polygon'), 'sketch-polygon'),
     ]),
-    menu('✏️', '草圖', Object.entries(SKETCH_TYPES).map(([k, n]) => item(n, () => startSketch(k), null, 'sketch-' + k))),
-    menu('⬆️', '建構', [
-      item('擠出（草圖 → 立體）', () => extrudeDialog(), 'X'),
-      item('旋轉成形（草圖繞軸旋轉）', () => revolveDialog()),
-      item('推拉面（點選實體平面）', () => tools.set(new PressPullTool(tools)), 'P', 'presspull'),
+    flyGroup('sketch', '草圖', [
+      ti('rect', '矩形', () => startSketch('rect'), 'sketch-rect'),
+      ti('circle', '圓形', () => startSketch('circle'), 'sketch-circle'),
+      ti('ellipse', '橢圓', () => startSketch('ellipse'), 'sketch-ellipse'),
+      ti('polygon', '正多邊形', () => startSketch('polygon'), 'sketch-polygon'),
+      SEP(),
+      ti('polyline', '多段線', () => startSketch('polyline'), 'sketch-polyline'),
+      ti('spline', '雲形線（曲線）', () => startSketch('spline'), 'sketch-spline'),
+      ti('slot', '長槽孔', () => startSketch('slot'), 'sketch-slot'),
+      SEP(),
+      ti('offset', '偏移草圖', offsetDialog),
     ]),
-    menu('🛠️', '修改', [
-      item('移動', () => setGizmo('translate'), 'T'),
-      item('旋轉', () => setGizmo('rotate'), 'R'),
-      item('縮放', () => setGizmo('scale'), 'S'),
-      item('落到工作平面', () => ops.drop(), 'D'),
-      h('hr'),
-      item('鏡射…', mirrorDialog),
-      item('直線陣列…', linearArrayDialog),
-      item('環形陣列…', circularArrayDialog),
-      h('hr'),
-      item('圓角化（整體外擴圓角）…', roundDialog),
-      item('平滑化（變成圓潤曲面）…', smoothDialog),
-      item('薄殼（挖空）…', shellDialog),
-      item('平面切割…', splitDialog),
-      item('凸包（包覆成一體）', () => ops.hull()),
-      item('拆分零件（分離不相連部分）', () => ops.decompose()),
+    flyGroup('construct', '構造', [
+      ti('extrude', '擠出 (X)', extrudeDialog),
+      ti('sweep', '掃掠（剖面沿路徑）', () => ops.sweep()),
+      ti('revolve', '旋轉成形', revolveDialog),
+      ti('loft', '斷面混成（多個剖面相連）', () => ops.loft()),
     ]),
-    menu('🔗', '組合', [
-      item('聯集（合併成一個）', () => ops.boolean('union'), 'Ctrl+U'),
-      item('減去（第一個減去其他）', () => ops.boolean('subtract'), 'Ctrl+-'),
-      item('交集（保留重疊部分）', () => ops.boolean('intersect'), 'Ctrl+I'),
-      h('hr'),
-      item('切換為孔洞 / 實心', () => ops.toggleHole(), 'H'),
-      item('群組（實心合併、孔洞挖除）', () => ops.group(), 'Ctrl+G'),
+    flyGroup('modify', '修改', [
+      ti('presspull', '推拉 (P)', () => tools.set(new PressPullTool(tools)), 'presspull'),
+      ti('split', '分割實體（平面切割）', splitDialog),
+      ti('shell', '薄殼（挖空）', shellDialog),
+      SEP(),
+      ti('fillet', '圓角（整體）', roundDialog),
+      ti('chamfer', '倒角（整體）', chamferDialog),
+      ti('smooth', '平滑化', smoothDialog),
+      SEP(),
+      ti('hull', '凸包', () => ops.hull()),
+      ti('decompose', '拆分零件', () => ops.decompose()),
     ]),
-    tbtn('🔤', '文字', textDialog, '3D 文字（支援中文）'),
-    tbtn('📏', '量測', () => tools.set(new MeasureTool(tools)), '量測距離 (M)', 'measure'),
-    menu('▦', '工作平面', [
-      item('點選表面設為工作平面', () => tools.set(new WorkplaneTool(tools)), null, 'workplane'),
-      item('地面（XY 平面）', () => setPlane('xy')),
-      item('正面（XZ 平面）', () => setPlane('xz')),
-      item('側面（YZ 平面）', () => setPlane('yz')),
+    flyGroup('pattern', '陣列', [
+      ti('rectpattern', '矩形（直線）陣列', linearArrayDialog),
+      ti('circpattern', '環形陣列', circularArrayDialog),
+      ti('mirror', '鏡射', mirrorDialog),
     ]),
-    tbtn('❓', '說明', helpDialog),
+    flyGroup('group', '分組', [
+      ti('group', '群組 (Ctrl+G)', () => ops.groupItems()),
+      ti('ungroup', '取消群組 (Ctrl+Shift+G)', () => ops.ungroup()),
+      ti('decompose', '取消全部群組', () => ops.ungroupAll()),
+    ]),
+    flyGroup('combine', '合併', [
+      ti('union', '合併（聯集）', () => ops.boolean('union')),
+      ti('subtract', '減去（第一個選的減去其他）', () => ops.boolean('subtract')),
+      ti('intersect', '交集', () => ops.boolean('intersect')),
+      SEP(),
+      ti('hole', '設為孔洞／實心 (H)', () => ops.toggleHole()),
+      ti('holegroup', '挖除孔洞（實心合併、孔洞挖掉）', () => ops.group()),
+    ]),
+    single('ruler', '量測 (M)', () => tools.set(new MeasureTool(tools)), 'measure'),
+    single('text', '文字（支援中文）', textDialog),
+    single('snap', '吸附（面貼面）', () => tools.set(new SnapTool(tools)), 'snap'),
+    h('span', { class: 'tsep' }),
+    flyGroup('material', '材質', PALETTE.map((c) => h('button', { class: 'ti swatch', title: c, style: `--c:${c}`, onclick: () => { const b = ops.bodies(); if (!b.length) return ui.toast('請先選取物件'); b.forEach((it) => doc.replace(it.id, { color: c, hole: false })); doc.commit(); } }))),
+    flyGroup('workplane', '工作平面', [
+      ti('workplane', '點選表面設為工作平面', () => tools.set(new WorkplaneTool(tools)), 'workplane'),
+      h('button', { class: 'ti txt', onclick: () => setPlane('xy') }, '地面'),
+      h('button', { class: 'ti txt', onclick: () => setPlane('xz') }, '正面'),
+      h('button', { class: 'ti txt', onclick: () => setPlane('yz') }, '側面'),
+    ]),
   );
+  // 左上：應用程式選單
+  const am = $('.appmenu');
+  const list = h('div', { class: 'amlist' });
+  const it = (t, fn, k) => h('button', { onclick: () => { am.classList.remove('open'); fn(); } }, t, k ? h('span', { class: 'kbd' }, k) : null);
+  list.append(
+    it('新建專案', newProject), it('開啟專案…', openProject, 'Ctrl+O'), it('儲存專案', saveProject, 'Ctrl+S'), h('hr'),
+    it('匯入 STL / OBJ…', importFile), it('匯出 STL（全部合併）', () => doExport('stl', false)), it('匯出 STL（只匯出選取的）', () => doExport('stl', true)), it('匯出 OBJ', () => doExport('obj', false)),
+    it('擷取畫面（PNG）', screenshot), h('hr'),
+    it('範例：名牌鑰匙圈', () => loadSample('keychain')), it('範例：花瓶（旋轉成形）', () => loadSample('vase')), h('hr'),
+    it('使用說明', helpDialog), it('檢查更新／版本', aboutDialog));
+  am.append(list);
+  am.querySelector('.amhead').onclick = (e) => { e.stopPropagation(); am.classList.toggle('open'); };
+  $('#helpbtn').onclick = helpDialog;
 }
 
-function buildViewbar() {
-  const vb = $('#viewbar');
-  const b = (t, title, fn) => h('button', { title, onclick: fn }, t);
-  const ortho = b('透視', '切換透視／正交投影', () => { const o = vp.toggleOrtho(); ortho.textContent = o ? '正交' : '透視'; ortho.classList.toggle('on', o); });
-  vb.append(
-    b('⌂', '等角視圖', () => vp.setView('iso')),
-    b('上', '俯視圖', () => vp.setView('top')),
-    b('前', '前視圖', () => vp.setView('front')),
-    b('右', '右視圖', () => vp.setView('right')),
-    b('左', '左視圖', () => vp.setView('left')),
-    b('後', '後視圖', () => vp.setView('back')),
-    b('下', '仰視圖', () => vp.setView('bottom')),
+function buildNavbar() {
+  const nb = h('div', { class: 'navbar' });
+  const modes = {};
+  const mode = (k, title, m) => { const b = ti(k, title, () => { const on = vp.navMode !== m; vp.setNavMode(on ? m : null); Object.values(modes).forEach((x) => x.classList.remove('on')); if (on) b.classList.add('on'); }); modes[m] = b; return b; };
+  const toggle = (k, title, get, set) => { const b = ti(k, title, () => { set(!get()); b.classList.toggle('on', get()); }); b.classList.toggle('on', get()); return b; };
+  nb.append(
+    mode('pan', '平移（左鍵拖曳平移）', 'pan'),
+    mode('orbit', '環轉（左鍵拖曳旋轉視角）', 'orbit'),
+    mode('zoom', '縮放（左鍵拖曳縮放）', 'zoom'),
     h('hr'),
-    b('⛶', '全部顯示 (F)', () => vp.fit(doc.selected().length ? doc.selected() : null)),
-    ortho,
+    ti('fit', '全部顯示 (F)', () => vp.fit(doc.selected().length ? doc.selected() : null)),
+    toggle('persp', '透視／正交投影', () => vp.camera === vp.ortho, () => vp.toggleOrtho()),
+    h('hr'),
+    toggle('edges', '顯示邊線', () => vp.showEdges, (v) => vp.setEdges(v)),
+    toggle('eye', '線框模式', () => !!vp.wire, (v) => vp.setWire(v)),
+    toggle('grid', '顯示格線', () => vp.showGrid !== false, (v) => { vp.showGrid = v; vp.buildGrid(); }),
+    h('hr'),
+    ti('camera', '擷取畫面', screenshot),
   );
+  $('#viewport').append(nb);
 }
-
-$('#snap').onchange = (e) => { vp.snap = +e.target.value; vp.attachGizmo(); };
-$('#rotsnap').onchange = (e) => { vp.rotSnap = +e.target.value; vp.attachGizmo(); };
-$('#quality').onchange = (e) => { settings.segments = +e.target.value; ui.toast('之後新增的曲面會使用新的精細度'); };
-$('#gridsize').onchange = (e) => { vp.gridSize = +e.target.value; vp.buildGrid(); };
+function buildGridPanel() {
+  const sel = (vals, cur, fn) => { const s = h('select', {}, vals.map(([v, t]) => h('option', { value: v, selected: v === cur }, t))); s.onchange = () => fn(+s.value); return s; };
+  const p = h('div', { class: 'gridpanel' },
+    h('div', { class: 'gphead' }, '編輯網格'),
+    h('div', { class: 'gprow' },
+      h('label', {}, sel([['0', '關'], ['0.1', '0.1'], ['0.5', '0.5'], ['1', '1'], ['2', '2'], ['5', '5'], ['10', '10']], '1', (v) => { vp.snap = v; }), h('small', {}, '線性吸附 mm')),
+      h('label', {}, sel([['0', '關'], ['1', '1'], ['5', '5'], ['15', '15'], ['45', '45'], ['90', '90']], '15', (v) => { vp.rotSnap = v; }), h('small', {}, '角度吸附 °'))),
+    h('div', { class: 'gprow' },
+      h('label', {}, sel([['150', '150'], ['200', '200'], ['256', '256'], ['300', '300'], ['500', '500']], '200', (v) => { vp.gridSize = v; vp.buildGrid(); }), h('small', {}, '平台 mm')),
+      h('label', {}, sel([['24', '低'], ['48', '中'], ['96', '高']], '48', (v) => { settings.segments = v; ui.toast('之後新增的曲面會使用新的精細度'); }), h('small', {}, '曲面精細度'))),
+  );
+  $('#viewport').append(p);
+}
+function screenshot() {
+  const a = h('a', { href: vp.screenshot(), download: ($('#docname').value || '作品') + '.png' });
+  document.body.append(a); a.click(); a.remove();
+}
+async function alignDialog() {
+  if (doc.selection.length < 2) return ui.toast('對齊需要先選取 2 個以上物件');
+  const r = await ui.form('對齊', [
+    { key: 'axis', label: '方向', type: 'select', value: 'x', options: [['x', 'X（左右）'], ['y', 'Y（前後）'], ['z', 'Z（上下）']] },
+    { key: 'mode', label: '對齊到', type: 'select', value: 'center', options: [['min', '最小（左／前／底）'], ['center', '置中'], ['max', '最大（右／後／頂）']] },
+  ]);
+  if (r) ops.align(r.axis, r.mode);
+}
+async function offsetDialog() {
+  if (!ops.sketches().length) return ui.toast('請先選取草圖');
+  const r = await ui.form('偏移草圖', [{ key: 'd', label: '距離 (mm)，負值向內', value: 2 }]);
+  if (r && r.d) ops.offsetSketch(r.d);
+}
+async function chamferDialog() {
+  if (!ops.need(1)) return;
+  const r = await ui.form('倒角（整體）', [{ key: 'r', label: '倒角大小 (mm)', value: 1 }], { help: '整個物件外擴一層斜角（尺寸會變大）。適合簡單形體。' });
+  if (r && r.r > 0) ops.chamferOver(r.r);
+}
+function aboutDialog() {
+  ui.form('關於', [], { okText: null, help: `版本 ${__APP_VERSION__}。網頁版開啟時會自動載入最新版本；下載版（Windows）啟動時會自動檢查 GitHub 上的新版本並更新。` });
+}
 
 function setGizmo(mode) {
   tools.select();
-  vp.setGizmoMode(mode);
-  ui.toast({ translate: '移動模式', rotate: '旋轉模式', scale: '縮放模式' }[mode]);
+  vp.setGizmoMode(mode === 'scale' ? 'scale' : 'move');
+  ui.toast(mode === 'scale' ? '縮放模式（按 T 回到移動／旋轉）' : '移動／旋轉：拖曳箭頭移動、拖曳圓環旋轉，放開後可輸入精確數值');
 }
 function setPlane(which) {
   const m = new THREE.Matrix4();
@@ -448,13 +518,15 @@ const offInput = () => document.querySelectorAll('#dialog input')[0];
 
 function helpDialog() {
   const rows = [
-    ['滑鼠', '左鍵：選取／放置・右鍵拖曳：旋轉視角・中鍵或 Shift+右鍵：平移・滾輪：縮放・雙擊物件：拉近'],
+    ['滑鼠', '左鍵點選：選取・左鍵拖曳空白處或右鍵拖曳：旋轉視角・拖曳物件：在平面上移動・中鍵或 Shift+拖曳：平移・滾輪：縮放・右上方塊：切換視角'],
+    ['移動／旋轉', '選取物件後會出現把手：拖曳彩色箭頭沿軸移動，拖曳圓環（或上面的小球）旋轉。放開後旁邊會出現輸入框，可輸入精確的 mm 或角度再按 Enter。'],
     ['基本流程', '① 放基本形體 → ② 用把手或屬性面板調整位置／尺寸 → ③ 組合（聯集、減去）→ ④ 匯出 STL 去切片列印'],
     ['草圖建模', '用「草圖」在格線或實體表面上畫形狀，選取草圖後按「建構 → 擠出」或「旋轉成形」。同一平面中，大圖形裡的小圖形會自動變成孔。'],
-    ['孔洞', '把物件設為孔洞（H），與其他物件一起選取後按「群組」（Ctrl+G），孔洞部分就會被挖掉（類似 Tinkercad）。'],
+    ['孔洞', '把物件設為孔洞（H），與其他物件一起選取後按「合併 → 挖除孔洞」，孔洞部分就會被挖掉（類似 Tinkercad）。'],
+    ['分組', '群組（Ctrl+G）讓多個零件一起移動，仍可取消群組（Ctrl+Shift+G）。'],
     ['推拉面', '點選實體上任一平面，輸入距離：正值往外長、負值往內挖（類似 123D 的 Press/Pull）。'],
     ['工作平面', '點選實體表面，可在斜面或側面上繼續放形體、畫草圖。'],
-    ['快捷鍵', 'T 移動・R 旋轉・S 縮放・D 落地・H 孔洞・F 全部顯示・M 量測・P 推拉・X 擠出・Del 刪除'],
+    ['快捷鍵', 'T 移動／旋轉・S 縮放・D 落地・H 孔洞・F 全部顯示・M 量測・P 推拉・X 擠出・Del 刪除'],
     ['', 'Ctrl+Z 復原・Ctrl+Y 重做・Ctrl+C/V 複製貼上・Ctrl+D 原地複製・Ctrl+G 群組・Ctrl+S 存檔・Esc 取消'],
     ['存檔', '作品會自動暫存在瀏覽器中。要交作業或換電腦請用「檔案 → 儲存專案」（.json），列印請匯出 STL。'],
   ];
@@ -678,16 +750,16 @@ function renderOutliner() {
   for (const it of [...doc.items].reverse()) {
     const li = h('li', { class: (sel.has(it.id) ? 'sel ' : '') + (it.visible === false ? 'hidden' : '') },
       it.kind === 'sketch' ? h('span', {}, '✏️') : h('span', { class: 'sw', style: it.hole ? 'background:repeating-linear-gradient(45deg,#bbb 0 3px,#fff 3px 6px)' : `background:${it.color}` }),
-      h('span', { class: 'nm', title: '雙擊重新命名' }, it.name),
+      h('span', { class: 'nm', title: '雙擊重新命名' }, it.group ? '▣ ' + it.name : it.name),
       h('button', { class: 'ib', title: it.locked ? '解除鎖定' : '鎖定（不能移動）', onclick: (ev) => { ev.stopPropagation(); doc.replace(it.id, { locked: !it.locked }); doc.commit(); } }, it.locked ? '🔒' : '🔓'),
       h('button', { class: 'ib', title: it.visible === false ? '顯示' : '隱藏', onclick: (ev) => { ev.stopPropagation(); doc.replace(it.id, { visible: it.visible === false }); doc.commit(); } }, it.visible === false ? '🙈' : '👁'));
     li.onclick = (ev) => {
       if (ev.shiftKey || ev.ctrlKey || ev.metaKey) doc.select(sel.has(it.id) ? doc.selection.filter((x) => x !== it.id) : [...doc.selection, it.id]);
-      else doc.select([it.id]);
+      else doc.select(app.expandGroup([it.id]));
     };
-    li.ondblclick = () => {
-      const n = prompt('新名稱', it.name);
-      if (n) { doc.replace(it.id, { name: n }); doc.commit(); }
+    li.ondblclick = async () => {
+      const r = await ui.form('重新命名', [{ key: 'n', label: '名稱', type: 'text', value: it.name }]);
+      if (r && r.n.trim()) { doc.replace(it.id, { name: r.n.trim() }); doc.commit(); }
     };
     ul.append(li);
   }
@@ -713,7 +785,7 @@ document.addEventListener('keydown', (ev) => {
       doc.selection = ids; doc.commit();
     });
     if (k === 'a') return act(() => doc.select(doc.items.filter((i) => i.visible !== false).map((i) => i.id)));
-    if (k === 'g') return act(() => ops.group());
+    if (k === 'g') return act(() => (ev.shiftKey ? ops.ungroup() : ops.groupItems()));
     if (k === 'u') return act(() => ops.boolean('union'));
     if (k === 'i') return act(() => ops.boolean('intersect'));
     if (k === '-') return act(() => ops.boolean('subtract'));
@@ -723,8 +795,7 @@ document.addEventListener('keydown', (ev) => {
   }
   if (k === 'delete' || k === 'backspace') return act(() => ops.remove());
   if (k === 'escape') return act(() => { ui._close?.(); tools.select(); doc.select([]); });
-  if (k === 't') return act(() => setGizmo('translate'));
-  if (k === 'r') return act(() => setGizmo('rotate'));
+  if (k === 't' || k === 'r') return act(() => setGizmo('move'));
   if (k === 's') return act(() => setGizmo('scale'));
   if (k === 'd') return act(() => ops.drop());
   if (k === 'h') return act(() => ops.toggleHole());

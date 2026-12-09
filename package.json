@@ -1,20 +1,74 @@
 {
   "name": "edu-3d-modeler",
   "private": true,
-  "version": "0.1.0",
+  "version": "1.0.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "vite build",
     "build:single": "vite build --mode single",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "electron": "npm run build:single && electron .",
+    "dist:win": "npm run build:single && electron-builder --win"
   },
   "dependencies": {
+    "electron-updater": "^6.8.11"
+  },
+  "devDependencies": {
+    "electron": "^45.6.2",
+    "electron-builder": "^26.18.0",
+    "vite": "^8.4.2",
+    "vite-plugin-singlefile": "^2.3.4",
     "manifold-3d": "^3.5.5",
     "three": "^0.187.0"
   },
-  "devDependencies": {
-    "vite": "^8.4.2",
-    "vite-plugin-singlefile": "^2.3.4"
+  "description": "教學用 3D 建模工具",
+  "author": "3D 教學建模",
+  "main": "electron/main.cjs",
+  "homepage": "https://github.com/hresainoc-lang/3D",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/hresainoc-lang/3D.git"
+  },
+  "build": {
+    "appId": "tw.edu.hres.edu3dmodeler",
+    "productName": "3D教學建模",
+    "artifactName": "edu-3d-modeler-setup-${version}.${ext}",
+    "files": [
+      "electron/**",
+      "dist-single/**",
+      "build/icon.png",
+      "package.json"
+    ],
+    "directories": {
+      "output": "release-build"
+    },
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64",
+            "ia32"
+          ]
+        }
+      ],
+      "icon": "build/icon.png"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "shortcutName": "3D教學建模"
+    },
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "hresainoc-lang",
+        "repo": "3D",
+        "releaseType": "release"
+      }
+    ]
   }
 }

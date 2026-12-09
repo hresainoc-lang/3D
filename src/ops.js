@@ -1,7 +1,7 @@
 // 建模指令：布林、鏡射、陣列、凸包、平滑、切割、對齊、擠出、旋轉、推拉、文字
 import * as THREE from 'three';
 import { M, worldManifold, manifoldToSource, textContours, revolvePrep, PRIMS, mat4 } from './geom.js';
-import { nextColor } from './doc.js';
+import { nextColor, uid } from './doc.js';
 
 export class Ops {
   constructor(doc, vp, ui) {
@@ -419,5 +419,204 @@ export class Ops {
       const nb = this.bodyFrom(res, it);
       this.doc.replace(it.id, { src: nb.src, matrix: nb.matrix });
     });
+  }
+
+  // ---- 群組（保留各零件，可再取消群組）----
+  groupItems() {
+    const sel = this.doc.selected();
+    if (sel.length < 2) return this.ui.toast('請選取 2 個以上物件再群組');
+    const g = uid();
+    sel.forEach((it) => this.doc.replace(it.id, { group: g }));
+    this.doc.commit();
+    this.ui.toast('已群組（點任一零件會一起選取）');
+  }
+  ungroup() {
+    const sel = this.doc.selected().filter((i) => i.group);
+    if (!sel.length) return this.ui.toast('選取的物件沒有群組');
+    sel.forEach((it) => this.doc.replace(it.id, { group: undefined }));
+    this.doc.commit();
+    this.ui.toast('已取消群組');
+  }
+  ungroupAll() {
+    this.doc.items.forEach((it) => it.group && this.doc.replace(it.id, { group: undefined }));
+    this.doc.commit();
+    this.ui.toast('已取消全部群組');
+  }
+
+  // ---- 草圖偏移 ----
+  offsetSketch(d) {
+    const sk = this.sketches();
+    if (!sk.length) return this.ui.toast('請先選取草圖');
+    this.run('已偏移草圖', () => {
+      const ids = [];
+      for (const s of sk) {
+        const cs = new M.CrossSection(s.contours, 'EvenOdd');
+        const o = cs.offset(d, 'Round', 2, 48);
+        const contours = o.toPolygons();
+        cs.delete(); o.delete();
+        if (!contours.length) throw new Error('偏移後形狀消失了');
+        ids.push(this.doc.add({ kind: 'sketch', name: this.doc.autoName('草圖'), shape: { type: 'free', contours }, contours, matrix: s.matrix.slice() }, { select: false }).id);
+      }
+      this.doc.selection = ids;
+    });
+  }
+
+  // ---- 斷面混成 / 掃掠 ----
+  worldRing(sketch, contour) {
+    const m = new THREE.Matrix4().fromArray(sketch.matrix);
+    return contour.map(([x, y]) => new THREE.Vector3(x, y, 0).applyMatrix4(m));
+  }
+  ringsBody(rings, closedLoop, name) {
+    const N = rings[0].length, R = rings.length;
+    const verts = new Float32Array(N * R * 3);
+    rings.forEach((r, i) => r.forEach((p, j) => verts.set([p.x, p.y, p.z], (i * N + j) * 3)));
+    const tris = [];
+    const nSeg = closedLoop ? R : R - 1;
+    for (let i = 0; i < nSeg; i++) {
+      const i2 = (i + 1) % R;
+      for (let j = 0; j < N; j++) {
+        const a = i * N + j, b = i * N + ((j + 1) % N), c = i2 * N + ((j + 1) % N), d = i2 * N + j;
+        tris.push(a, b, c, a, c, d);
+      }
+    }
+    if (!closedLoop) {
+      for (const [ri, flip] of [[0, true], [R - 1, false]]) {
+        const ring = rings[ri];
+        const n = new THREE.Vector3();
+        for (let j = 0; j < N; j++) { const p = ring[j], q = ring[(j + 1) % N]; n.x += (p.y - q.y) * (p.z + q.z); n.y += (p.z - q.z) * (p.x + q.x); n.z += (p.x - q.x) * (p.y + q.y); }
+        n.normalize();
+        const ux = Math.abs(n.x) < 0.9 ? new THREE.Vector3(1, 0, 0) : new THREE.Vector3(0, 1, 0);
+        const u = ux.projectOnPlane(n).normalize(), v = new THREE.Vector3().crossVectors(n, u);
+        const pts2 = ring.map((p) => new THREE.Vector2(p.dot(u), p.dot(v)));
+        const faces = THREE.ShapeUtils.triangulateShape(pts2, []);
+        for (const f of faces) {
+          // 三角形以環的方向 n 為正；起始端需朝反方向
+          const [a, b, c] = f.map((k) => ri * N + k);
+          if (flip) tris.push(a, c, b); else tris.push(a, b, c);
+        }
+      }
+    }
+    const build = (T) => { const mesh = new M.Mesh({ numProp: 3, vertProperties: verts, triVerts: new Uint32Array(T) }); mesh.merge(); return M.Manifold.ofMesh(mesh); };
+    let m;
+    try { m = build(tris); } catch (e) { throw new Error('形狀自我交錯，無法產生實體（試著讓路徑轉彎平緩一點）'); }
+    if (m.volume() < 0) {
+      m.delete();
+      const t2 = tris.slice();
+      for (let k = 0; k < t2.length; k += 3) [t2[k + 1], t2[k + 2]] = [t2[k + 2], t2[k + 1]];
+      m = build(t2);
+    }
+    const body = this.bodyFrom(m);
+    body.name = this.doc.autoName(name);
+    return body;
+  }
+  resample(pts, n) {
+    const closed = pts.concat([pts[0]]);
+    const L = [0];
+    for (let i = 1; i < closed.length; i++) L.push(L[i - 1] + closed[i].distanceTo(closed[i - 1]));
+    const tot = L[L.length - 1];
+    const out = [];
+    let k = 0;
+    for (let i = 0; i < n; i++) {
+      const t = (i / n) * tot;
+      while (L[k + 1] < t) k++;
+      const f = (t - L[k]) / (L[k + 1] - L[k] || 1);
+      out.push(closed[k].clone().lerp(closed[k + 1], f));
+    }
+    return out;
+  }
+  loft() {
+    const sk = this.sketches();
+    if (sk.length < 2) return this.ui.toast('斷面混成：請依序選取 2 個以上的草圖（例如底部方形、頂部圓形）');
+    this.run('已完成斷面混成', () => {
+      const N = 96;
+      let rings = sk.map((s) => this.resample(this.worldRing(s, s.contours[0]), N));
+      const normal = (r) => { const n = new THREE.Vector3(); for (let j = 0; j < r.length; j++) { const p = r[j], q = r[(j + 1) % r.length]; n.x += (p.y - q.y) * (p.z + q.z); n.y += (p.z - q.z) * (p.x + q.x); n.z += (p.x - q.x) * (p.y + q.y); } return n.normalize(); };
+      const cen = (r) => r.reduce((a, p) => a.add(p), new THREE.Vector3()).multiplyScalar(1 / r.length);
+      const dir = cen(rings[rings.length - 1]).sub(cen(rings[0]));
+      rings = rings.map((r) => (normal(r).dot(dir) < 0 ? r.slice().reverse() : r));
+      // 對齊起點，避免扭曲
+      for (let i = 1; i < rings.length; i++) {
+        const prev = rings[i - 1], cur = rings[i];
+        const cp = cen(prev), cc = cen(cur);
+        let best = 0, bd = Infinity;
+        for (let s = 0; s < N; s++) {
+          let d = 0;
+          for (let j = 0; j < N; j += 4) d += prev[j].clone().sub(cp).distanceToSquared(cur[(j + s) % N].clone().sub(cc));
+          if (d < bd) { bd = d; best = s; }
+        }
+        rings[i] = cur.slice(best).concat(cur.slice(0, best));
+      }
+      const body = this.ringsBody(rings, false, '斷面混成');
+      this.doc.remove(sk.map((s) => s.id));
+      this.doc.add(body);
+    });
+  }
+  sweep() {
+    const sk = this.sketches();
+    if (sk.length !== 2) return this.ui.toast('掃掠：先選「剖面」草圖，再 Shift 選「路徑」草圖（多段線或雲形線）');
+    this.run('已完成掃掠', () => {
+      const [prof, path] = sk;
+      const pm = new THREE.Matrix4().fromArray(path.matrix);
+      let pts, closed = false;
+      const sh = path.shape || {};
+      if (sh.type === 'polyline') pts = sh.pts.map(([x, y]) => new THREE.Vector3(x, y, 0));
+      else if (sh.type === 'spline') pts = new THREE.CatmullRomCurve3(sh.pts.map(([x, y]) => new THREE.Vector3(x, y, 0)), false, 'centripetal').getSpacedPoints(Math.max(40, sh.pts.length * 20));
+      else { pts = path.contours[0].map(([x, y]) => new THREE.Vector3(x, y, 0)); closed = true; }
+      pts = pts.map((p) => p.applyMatrix4(pm));
+      if (pts.length < 2) throw new Error('路徑至少需要 2 點');
+      // 剖面：以中心為原點的 2D 輪廓（逆時針）
+      let c2 = prof.contours[0];
+      let cx = 0, cy = 0; c2.forEach(([x, y]) => { cx += x; cy += y; }); cx /= c2.length; cy /= c2.length;
+      c2 = c2.map(([x, y]) => [x - cx, y - cy]);
+      let area = 0; for (let i = 0; i < c2.length; i++) { const p = c2[i], q = c2[(i + 1) % c2.length]; area += p[0] * q[1] - q[0] * p[1]; }
+      if (area < 0) c2 = c2.slice().reverse();
+      const n = pts.length;
+      const tan = pts.map((p, i) => {
+        const a = closed ? pts[(i - 1 + n) % n] : pts[Math.max(0, i - 1)];
+        const b = closed ? pts[(i + 1) % n] : pts[Math.min(n - 1, i + 1)];
+        const t1 = p.clone().sub(a), t2 = b.clone().sub(p);
+        if (t1.lengthSq()) t1.normalize(); if (t2.lengthSq()) t2.normalize();
+        return t1.add(t2).normalize();
+      });
+      const profX = new THREE.Vector3(1, 0, 0).transformDirection(new THREE.Matrix4().fromArray(prof.matrix));
+      let X = profX.clone().projectOnPlane(tan[0]);
+      if (X.lengthSq() < 1e-6) X = new THREE.Vector3(0, 0, 1).projectOnPlane(tan[0]);
+      X.normalize();
+      const rings = [];
+      for (let i = 0; i < n; i++) {
+        if (i > 0) { X.projectOnPlane(tan[i]).normalize(); }
+        const Y = new THREE.Vector3().crossVectors(tan[i], X);
+        rings.push(c2.map(([x, y]) => pts[i].clone().addScaledVector(X, x).addScaledVector(Y, y)));
+      }
+      const body = this.ringsBody(rings, closed, '掃掠');
+      this.doc.remove([prof.id, path.id]);
+      this.doc.add(body);
+    });
+  }
+  // 整體倒角（以八面體做 Minkowski 和）
+  chamferOver(r) {
+    const b = this.need(1);
+    if (!b) return;
+    this.run('已倒角化', () => {
+      for (const it of b) {
+        const m = this.W(it);
+        if (m.numTri() > 20000) { m.delete(); throw new Error('物件太複雜，無法倒角化'); }
+        const o = M.Manifold.hull([[r, 0, 0], [-r, 0, 0], [0, r, 0], [0, -r, 0], [0, 0, r], [0, 0, -r]]);
+        const res = m.minkowskiSum(o);
+        m.delete(); o.delete();
+        const nb = this.bodyFrom(res, it);
+        this.doc.replace(it.id, { src: nb.src, matrix: nb.matrix });
+      }
+    });
+  }
+  // 吸附：讓 A 的某個面貼到 B 的某個面
+  snapFaces(aItems, p1, n1, p2, n2) {
+    const q = new THREE.Quaternion().setFromUnitVectors(n1.clone().normalize(), n2.clone().normalize().negate());
+    const m = new THREE.Matrix4().makeTranslation(p2.x, p2.y, p2.z)
+      .multiply(new THREE.Matrix4().makeRotationFromQuaternion(q))
+      .multiply(new THREE.Matrix4().makeTranslation(-p1.x, -p1.y, -p1.z));
+    this.transformWorld(aItems, m);
+    this.doc.commit();
+    this.ui.toast('已吸附');
   }
 }
