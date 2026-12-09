@@ -2,3 +2,6 @@ node_modules
 dist
 dist-single
 release-build
+*.png
+!build/*.png
+!public/**/*.png
