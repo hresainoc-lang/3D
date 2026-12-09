@@ -31,6 +31,14 @@ export class MoveRotateGizmo {
       if (i === 0) arrow.rotation.z = -Math.PI / 2;
       if (i === 2) arrow.rotation.x = Math.PI / 2;
       pick.userData = { type: 'move', axis: i, vis: [shaft, head] };
+      // 縮放方塊（沿軸拉長／縮短）
+      const sc = mk(new THREE.BoxGeometry(0.11, 0.11, 0.11), COL[i]);
+      sc.position.y = 1.34;
+      const spick = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.24, 0.24), pickMat);
+      spick.position.y = 1.34;
+      spick.userData = { type: 'scale', axis: i, vis: [sc] };
+      arrow.add(sc, spick);
+      this.handles.push(spick);
       this.root.add(arrow);
       this.handles.push(pick);
       // 旋轉圓環 + 把手球
@@ -48,6 +56,14 @@ export class MoveRotateGizmo {
     }
     const center = mk(new THREE.SphereGeometry(0.05, 16, 12), 0x555555, 0.8);
     this.root.add(center);
+    // 等比縮放
+    const uni = mk(new THREE.BoxGeometry(0.13, 0.13, 0.13), 0x9e9e9e);
+    uni.position.set(0.62, -0.62, 0.62);
+    const upick = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.26, 0.26), pickMat);
+    upick.position.copy(uni.position);
+    upick.userData = { type: 'uniform', axis: -1, color: 0x9e9e9e, vis: [uni] };
+    this.root.add(uni, upick);
+    this.handles.push(upick);
 
     // 數值輸入框
     this.box = document.createElement('div');
@@ -60,7 +76,7 @@ export class MoveRotateGizmo {
     this.input.addEventListener('keydown', (e) => {
       e.stopPropagation();
       if (e.key === 'Enter') { this.applyTyped(); }
-      if (e.key === 'Escape') this.hideBox();
+      if (e.key === 'Escape') { this.input.blur(); this.hideBox(); }
     });
     this.input.addEventListener('blur', () => setTimeout(() => this.hideBox(), 150));
 
@@ -90,7 +106,7 @@ export class MoveRotateGizmo {
   }
   setHover(h) {
     if (this.hover === h) return;
-    if (this.hover) for (const m of this.hover.userData.vis) { m.material.color.setHex(COL[this.hover.userData.axis]); m.material.opacity = m.userData.op ?? m.material.opacity; }
+    if (this.hover) for (const m of this.hover.userData.vis) { m.material.color.setHex(this.hover.userData.color ?? COL[this.hover.userData.axis]); m.material.opacity = m.userData.op ?? m.material.opacity; }
     this.hover = h;
     if (h) for (const m of h.userData.vis) { m.userData.op = m.material.opacity; m.material.color.setHex(0xffb300); m.material.opacity = 1; }
     this.vp.renderer.domElement.style.cursor = h ? 'pointer' : '';
@@ -107,6 +123,8 @@ export class MoveRotateGizmo {
   items() { return this.vp.doc.selected().filter((i) => !i.locked); }
   begin() {
     this.starts = this.items().map((it) => ({ it, start: new THREE.Matrix4().fromArray(it.matrix) }));
+    this.startBox = this.vp.worldBox(this.starts.map((s) => s.it));
+    this.startSize = this.startBox.getSize(new THREE.Vector3());
   }
   apply(delta) {
     for (const { it, start } of this.starts) {
@@ -120,6 +138,20 @@ export class MoveRotateGizmo {
   deltaFor(type, axis, value) {
     if (type === 'move') return new THREE.Matrix4().makeTranslation(AX[axis].x * value, AX[axis].y * value, AX[axis].z * value);
     if (type === 'plane') return new THREE.Matrix4().makeTranslation(value.x, value.y, value.z);
+    if (type === 'scale' || type === 'uniform') {
+      const b = this.startBox;
+      let sc, an;
+      if (type === 'scale') {
+        sc = [1, 1, 1]; sc[axis] = Math.max(0.01, value) / (this.startSize.getComponent(axis) || 1);
+        an = b.min.clone();
+      } else {
+        const f = Math.max(0.01, value / 100); sc = [f, f, f];
+        an = new THREE.Vector3((b.min.x + b.max.x) / 2, (b.min.y + b.max.y) / 2, b.min.z);
+      }
+      return new THREE.Matrix4().makeTranslation(an.x, an.y, an.z)
+        .multiply(new THREE.Matrix4().makeScale(...sc))
+        .multiply(new THREE.Matrix4().makeTranslation(-an.x, -an.y, -an.z));
+    }
     const c = this.dragCenter;
     return new THREE.Matrix4().makeTranslation(c.x, c.y, c.z)
       .multiply(new THREE.Matrix4().makeRotationAxis(AX[axis], THREE.MathUtils.degToRad(value)))
@@ -165,8 +197,13 @@ export class MoveRotateGizmo {
       this.drag = { type, axis, x: e.clientX, y: e.clientY, moved: false, value: 0 };
       this.dragCenter = this.center.clone();
       this.begin();
-      if (type === 'move') this.drag.s0 = this.axisParam(e, axis);
-      else { this.drag.a0 = this.ringAngle(e, axis); this.drag.acc = 0; this.drag.prev = this.drag.a0; }
+      if (type === 'move' || type === 'scale') this.drag.s0 = this.axisParam(e, axis);
+      else if (type === 'uniform') {
+        const c = this.center.clone().project(this.vp.camera);
+        const r = this.vp.renderer.domElement.getBoundingClientRect();
+        this.drag.cs = [r.left + (c.x + 1) / 2 * r.width, r.top + (1 - c.y) / 2 * r.height];
+        this.drag.d0 = Math.max(10, Math.hypot(e.clientX - this.drag.cs[0], e.clientY - this.drag.cs[1]));
+      } else { this.drag.a0 = this.ringAngle(e, axis); this.drag.acc = 0; this.drag.prev = this.drag.a0; }
       vp.controls.enabled = false;
       return;
     }
@@ -187,6 +224,7 @@ export class MoveRotateGizmo {
   }
   move(e) {
     const d = this.drag;
+    this.lastMouse = { clientX: e.clientX, clientY: e.clientY };
     if (!d) {
       if (e.target === this.vp.renderer.domElement && !e.buttons) this.setHover(this.pickHandle(e));
       return;
@@ -200,6 +238,15 @@ export class MoveRotateGizmo {
       if (s === null || d.s0 === null) return;
       value = s - d.s0;
       if (vp.snap) value = Math.round(value / vp.snap) * vp.snap;
+    } else if (d.type === 'scale') {
+      const s = this.axisParam(e, d.axis);
+      if (s === null || d.s0 === null) return;
+      value = this.startSize.getComponent(d.axis) + (s - d.s0);
+      if (vp.snap) value = Math.round(value / vp.snap) * vp.snap;
+      value = Math.max(vp.snap || 0.1, value);
+    } else if (d.type === 'uniform') {
+      value = Math.round((Math.hypot(e.clientX - d.cs[0], e.clientY - d.cs[1]) / d.d0) * 100);
+      value = Math.max(1, value);
     } else if (d.type === 'rotate') {
       const a = this.ringAngle(e, d.axis);
       if (a === null || d.a0 === null) return;
@@ -236,8 +283,25 @@ export class MoveRotateGizmo {
     }
     if (d.moved) this.commit();
     // 放開後保留輸入框，可再輸入精確值
-    this.last = { type: d.type, axis: d.axis, center: this.dragCenter.clone(), starts: this.starts };
-    this.showBox(d.type, d.moved ? d.value : 0, e, true);
+    this.last = { type: d.type, axis: d.axis, center: this.dragCenter.clone(), starts: this.starts, box: this.startBox.clone(), size: this.startSize.clone() };
+    this.showBox(d.type, d.moved ? d.value : this.initial(d.type, d.axis), e, true);
+  }
+  initial(type, axis) {
+    if (type === 'scale') return this.startSize.getComponent(axis);
+    if (type === 'uniform') return 100;
+    return 0;
+  }
+  // 滑鼠停在把手上直接打數字
+  typeOnHover(ch, e) {
+    const h = this.hover;
+    if (!h || !this.root.visible) return false;
+    const { type, axis } = h.userData;
+    this.dragCenter = this.center.clone();
+    this.begin();
+    this.last = { type, axis, center: this.dragCenter.clone(), starts: this.starts, box: this.startBox.clone(), size: this.startSize.clone() };
+    this.showBox(type, 0, e || this.lastMouse || { clientX: 200, clientY: 200 }, true);
+    this.input.value = ch;
+    return true;
   }
   showBox(type, value, e, focus) {
     const r = this.vp.container.getBoundingClientRect();
@@ -245,7 +309,8 @@ export class MoveRotateGizmo {
     this.box.style.left = e.clientX - r.left + 18 + 'px';
     this.box.style.top = e.clientY - r.top - 14 + 'px';
     this.box.hidden = false;
-    this.unit.textContent = type === 'move' ? 'mm' : '°';
+    this.unit.textContent = { move: 'mm', rotate: '°', scale: 'mm（尺寸）', uniform: '%' }[type];
+    this.box.title = { move: '移動距離', rotate: '旋轉角度', scale: '這個方向的新尺寸', uniform: '等比縮放百分比' }[type];
     this.input.value = +(+value).toFixed(2);
     if (focus) { this.input.focus(); this.input.select(); }
   }
@@ -256,8 +321,11 @@ export class MoveRotateGizmo {
     if (!this.last || isNaN(v)) return this.hideBox();
     this.starts = this.last.starts;
     this.dragCenter = this.last.center;
+    this.startBox = this.last.box; this.startSize = this.last.size;
     this.apply(this.deltaFor(this.last.type, this.last.axis, v));
     this.commit();
-    this.input.select();
+    this.last = null;
+    this.input.blur();
+    this.hideBox();
   }
 }

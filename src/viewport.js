@@ -129,14 +129,34 @@ export class Viewport {
     const step = S >= 400 ? 50 : 25;
     for (let v = 0; v <= S + 1e-6; v += step) {
       for (const [x, y] of [[-h + v, -h - 4], [-h - 4, -h + v]]) {
-        const el = document.createElement('div');
-        el.className = 'gridnum';
-        el.textContent = v;
-        const o = new CSS2DObject(el);
-        o.position.set(x, y, 0);
+        const o = new THREE.Sprite(this.numMaterial(v));
+        const k = S / 200;
+        o.scale.set(10 * k, 5 * k, 1);
+        o.position.set(x - (x < -h ? 2 * k : 0), y - (y < -h ? 1 * k : 0), 0.3);
+        o.raycast = () => {};
         this.workplane.add(o);
       }
     }
+  }
+
+  // 格線刻度數字：用貼圖精靈，會被物件遮住
+  numMaterial(v) {
+    this._numMats ||= new Map();
+    let m = this._numMats.get(v);
+    if (!m) {
+      const c = document.createElement('canvas');
+      c.width = 128; c.height = 64;
+      const g = c.getContext('2d');
+      g.fillStyle = '#4b9fc4';
+      g.font = '600 36px Arial, sans-serif';
+      g.textAlign = 'center'; g.textBaseline = 'middle';
+      g.fillText(String(v), 64, 34);
+      const t = new THREE.CanvasTexture(c);
+      t.colorSpace = THREE.SRGBColorSpace;
+      m = new THREE.SpriteMaterial({ map: t, transparent: true, depthWrite: false });
+      this._numMats.set(v, m);
+    }
+    return m;
   }
 
   setWorkplane(matrix) {
@@ -368,7 +388,7 @@ export class Viewport {
     const box = off ? null : this.worldBox(items);
     if (off || box.isEmpty()) { this.tc.detach(); this.gizmo.update(null); return; }
     const c = box.getCenter(new THREE.Vector3());
-    if (this.gizmoMode !== 'scale') {
+    if (true) {
       this.tc.detach();
       this.gizmo.update(c);
       return;

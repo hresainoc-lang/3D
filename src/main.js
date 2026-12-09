@@ -346,8 +346,8 @@ function aboutDialog() {
 
 function setGizmo(mode) {
   tools.select();
-  vp.setGizmoMode(mode === 'scale' ? 'scale' : 'move');
-  ui.toast(mode === 'scale' ? '縮放模式（按 T 回到移動／旋轉）' : '移動／旋轉：拖曳箭頭移動、拖曳圓環旋轉，放開後可輸入精確數值');
+  vp.setGizmoMode('move');
+  ui.toast(mode === 'scale' ? '縮放：拖曳彩色小方塊改變該方向尺寸，灰色方塊等比縮放；點一下可直接輸入數值' : '移動／旋轉：拖曳箭頭移動、拖曳圓環旋轉；點一下把手可直接輸入數值');
 }
 function setPlane(which) {
   const m = new THREE.Matrix4();
@@ -520,6 +520,8 @@ function helpDialog() {
   const rows = [
     ['滑鼠', '左鍵點選：選取・左鍵拖曳空白處或右鍵拖曳：旋轉視角・拖曳物件：在平面上移動・中鍵或 Shift+拖曳：平移・滾輪：縮放・右上方塊：切換視角'],
     ['移動／旋轉', '選取物件後會出現把手：拖曳彩色箭頭沿軸移動，拖曳圓環（或上面的小球）旋轉。放開後旁邊會出現輸入框，可輸入精確的 mm 或角度再按 Enter。'],
+    ['縮放', '箭頭末端的彩色小方塊：拖曳改變該方向的尺寸；灰色方塊：等比縮放（%）。'],
+    ['鍵盤輸入數值', '滑鼠停在任何把手上直接打數字（例如 45），再按 Enter：箭頭＝移動距離 mm、圓環＝旋轉角度、彩色方塊＝新尺寸 mm、灰色方塊＝百分比。放置基本體時左上角會出現尺寸／位置欄，直接打數字、Tab 換欄、Enter 放置。畫草圖時可輸入起點 X/Y，再輸入寬/高、半徑或長度/角度，Enter 確定。'],
     ['基本流程', '① 放基本形體 → ② 用把手或屬性面板調整位置／尺寸 → ③ 組合（聯集、減去）→ ④ 匯出 STL 去切片列印'],
     ['草圖建模', '用「草圖」在格線或實體表面上畫形狀，選取草圖後按「建構 → 擠出」或「旋轉成形」。同一平面中，大圖形裡的小圖形會自動變成孔。'],
     ['孔洞', '把物件設為孔洞（H），與其他物件一起選取後按「合併 → 挖除孔洞」，孔洞部分就會被挖掉（類似 Tinkercad）。'],
@@ -770,6 +772,7 @@ document.addEventListener('keydown', (ev) => {
   const tag = ev.target.tagName;
   if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
   if (tools.key(ev)) { ev.preventDefault(); return; }
+  if (/^[0-9.\-]$/.test(ev.key) && !ev.ctrlKey && !ev.metaKey && vp.gizmo.typeOnHover(ev.key)) { ev.preventDefault(); return; }
   const k = ev.key.toLowerCase();
   const ctrl = ev.ctrlKey || ev.metaKey;
   const act = (fn) => { ev.preventDefault(); fn(); };

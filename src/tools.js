@@ -1,6 +1,7 @@
 // 互動工具：選取、放置形體、草圖、量測、推拉、工作平面
 import * as THREE from 'three';
-import { getGeometry, M, PRIMS, textContours } from './geom.js';
+import { getGeometry, M, PRIMS, PARAM_LABELS, textContours } from './geom.js';
+import { NumHud, isNumKey } from './hud.js';
 
 const tmp = new THREE.Vector3();
 
@@ -30,6 +31,7 @@ export class Tools {
     this.app = app;
     this.vp = app.vp; this.doc = app.doc; this.ops = app.ops; this.ui = app.ui;
     this.tool = null;
+    this.hud = new NumHud(this.vp.container);
     const el = this.vp.renderer.domElement;
     let down = null;
     el.addEventListener('pointerdown', (ev) => {
@@ -49,6 +51,7 @@ export class Tools {
   }
   set(tool) {
     this.tool?.end?.();
+    this.hud.close();
     this.vp.overlay.clear();
     this.tool = tool;
     this.vp.gizmoSuspended = !!tool?.suspendGizmo;
@@ -103,47 +106,95 @@ class SelectTool {
 // ---------------- 放置形體 / 文字 ----------------
 export class PlaceTool {
   constructor(t, kind, params, textParams) {
-    this.t = t; this.kind = kind; this.params = params; this.textParams = textParams;
+    this.t = t; this.kind = kind; this.params = { ...(kind === 'text' ? {} : PRIMS[kind].params), ...params }; this.textParams = textParams;
     this.id = 'prim-' + kind;
     this.suspendGizmo = true;
-    this.hint = '移動滑鼠選擇位置（可放在其他物件表面上），左鍵放置・Esc 取消';
+    this.hint = '移動滑鼠選擇位置（可放在其他物件表面上），左鍵放置・直接打數字可輸入尺寸與位置，Enter 放置・Esc 取消';
+  }
+  makeSrc() {
+    if (this.kind === 'text') {
+      if (!this.contours) this.contours = textContours(this.textParams.text, this.textParams.font, this.textParams.bold, this.textParams.size);
+      return { type: 'text', params: this.textParams, contours: this.contours };
+    }
+    return { type: 'prim', kind: this.kind, params: { ...this.params } };
   }
   start() {
-    let src;
-    if (this.kind === 'text') {
-      const contours = textContours(this.textParams.text, this.textParams.font, this.textParams.bold, this.textParams.size);
-      this.contours = contours;
-      src = { type: 'text', params: this.textParams, contours };
-    } else src = { type: 'prim', kind: this.kind, params: { ...PRIMS[this.kind].params, ...this.params } };
-    const g = getGeometry(src);
-    this.ghost = new THREE.Mesh(g.mesh, new THREE.MeshStandardMaterial({ color: 0x66aaff, transparent: true, opacity: 0.55 }));
+    this.ghost = new THREE.Mesh(getGeometry(this.makeSrc()).mesh, new THREE.MeshStandardMaterial({ color: 0x66aaff, transparent: true, opacity: 0.55 }));
     this.ghost.matrixAutoUpdate = false;
     this.ghost.visible = false;
     this.ghost.raycast = () => {};
     this.t.vp.overlay.add(this.ghost);
+    const fields = [];
+    if (this.kind !== 'text') for (const [k, v] of Object.entries(this.params)) fields.push({ key: k, label: PARAM_LABELS[k] || k, value: v, unit: k === 'n' ? '' : 'mm' });
+    fields.push({ key: 'x', label: '位置 X', value: '', unit: 'mm' }, { key: 'y', label: '位置 Y', value: '', unit: 'mm' });
+    this.t.hud.open(fields, {
+      tip: '直接打數字・Tab 換欄・Enter 放置',
+      input: (v) => this.onInput(v),
+      enter: (v) => this.place(v),
+      cancel: () => this.t.select(),
+    }, { title: '放置 ' + (this.kind === 'text' ? '文字' : PRIMS[this.kind].name), fixed: { x: 12, y: 12 } });
+  }
+  onInput(v) {
+    if (this.kind === 'text') return this.updateFromTyped(v);
+    let changed = false;
+    for (const k of Object.keys(this.params)) {
+      if (v[k] !== null && v[k] > 0 && v[k] !== this.params[k]) { this.params[k] = k === 'n' ? Math.max(3, Math.round(v[k])) : v[k]; changed = true; }
+    }
+    if (changed) {
+      try { this.ghost.geometry = getGeometry(this.makeSrc()).mesh; } catch (e) { /* 參數暫時無效 */ }
+    }
+    this.updateFromTyped(v);
+  }
+  typedFrame(v) {
+    if (v.x === null && v.y === null) return null;
+    const wp = this.t.vp.wpMatrix;
+    const x = v.x ?? v._x ?? 0, y = v.y ?? v._y ?? 0;
+    return wp.clone().multiply(new THREE.Matrix4().makeTranslation(x, y, 0));
+  }
+  updateFromTyped(v) {
+    const f = this.typedFrame(v);
+    if (!f) return;
+    this.ghost.visible = true;
+    this.ghost.matrix.copy(f); this.ghost.matrixWorldNeedsUpdate = true;
+    this.frame = f;
   }
   move(ev) {
+    const v = this.t.hud.values();
+    if (v.x !== null || v.y !== null) return; // 已輸入位置：不跟隨滑鼠
     const f = this.t.placeFrame(ev);
     if (!f) return;
     this.ghost.visible = true;
     this.ghost.matrix.copy(f.matrix);
     this.ghost.matrixWorldNeedsUpdate = true;
     this.frame = f.matrix;
+    if (!f.hit) {
+      const l = new THREE.Vector3().setFromMatrixPosition(f.matrix).applyMatrix4(this.t.vp.wpMatrix.clone().invert());
+      this.t.hud.live({ x: l.x, y: l.y });
+    }
+  }
+  place(v) {
+    const f = this.typedFrame(v) || this.frame || this.t.vp.wpMatrix.clone();
+    if (this.kind === 'text') {
+      this.t.doc.add({
+        kind: 'body', name: this.t.doc.autoName('文字'), color: '#e0603c', hole: false,
+        src: this.makeSrc(), matrix: f.toArray(),
+      });
+      this.t.doc.commit();
+    } else this.t.ops.addPrim(this.kind, f, this.params);
+    this.t.select();
   }
   click(ev) {
     this.move(ev);
     if (!this.frame) return;
-    if (this.kind === 'text') {
-      const it = this.t.doc.add({
-        kind: 'body', name: this.t.doc.autoName('文字'), color: '#e0603c', hole: false,
-        src: { type: 'text', params: { ...this.textParams }, contours: this.contours }, matrix: this.frame.toArray(),
-      });
-      this.t.doc.commit();
-      void it;
-    } else this.t.ops.addPrim(this.kind, this.frame, this.params);
-    if (!ev.shiftKey) this.t.select();
+    const keep = ev.shiftKey;
+    this.place({ x: null, y: null });
+    if (keep) this.t.set(new PlaceTool(this.t, this.kind, this.params, this.textParams));
   }
-  key(ev) { if (ev.key === 'Escape') { this.t.select(); return true; } }
+  key(ev) {
+    if (ev.key === 'Escape') { this.t.select(); return true; }
+    if (isNumKey(ev)) return this.t.hud.typeChar(ev.key);
+    if (ev.key === 'Enter') { this.place(this.t.hud.values()); return true; }
+  }
 }
 
 // ---------------- 草圖 ----------------
@@ -221,8 +272,81 @@ export class SketchTool {
     this.t.vp.overlay.add(this.cursor);
     this.labelObj = this.t.vp.label('', new THREE.Vector3(), 'tag dim');
     this.t.vp.overlay.add(this.labelObj);
+    this.openHud();
   }
-  end() { this.labelObj?.removeFromParent(); }
+  get multi() { return this.type === 'polyline' || this.type === 'spline'; }
+  // 依目前階段開啟數值輸入框
+  openHud() {
+    let fields, title;
+    if (!this.pts.length) {
+      title = this.multi ? '起點' : (this.type === 'circle' || this.type === 'polygon' ? '圓心' : '第一點');
+      fields = [{ key: 'x', label: 'X', unit: 'mm' }, { key: 'y', label: 'Y', unit: 'mm' }];
+    } else if (this.type === 'rect' || this.type === 'ellipse') {
+      title = '尺寸'; fields = [{ key: 'w', label: '寬', unit: 'mm' }, { key: 'h', label: '高', unit: 'mm' }];
+    } else if (this.type === 'circle' || this.type === 'polygon') {
+      title = '大小'; fields = [{ key: 'r', label: '半徑', unit: 'mm' }];
+    } else {
+      title = this.multi ? `下一段（第 ${this.pts.length} 點之後）` : '長度';
+      fields = [{ key: 'L', label: '長度', unit: 'mm' }, { key: 'ang', label: '角度', unit: '°' }];
+    }
+    this.t.hud.open(fields, {
+      tip: this.multi && this.pts.length >= 3 ? 'Enter 加入此點・空白時 Enter 完成' : '直接打數字・Tab 換欄・Enter 確定',
+      input: () => this.preview(),
+      enter: (v) => this.enterTyped(v),
+      cancel: () => this.key({ key: 'Escape' }),
+    }, { title });
+    if (this.lastEv) this.t.hud.at(this.lastEv.clientX, this.lastEv.clientY);
+  }
+  // 結合游標與鍵盤輸入，算出目前的點
+  eff() {
+    const cur = this.cur || new THREE.Vector2();
+    const v = this.t.hud.values();
+    if (!this.pts.length) return new THREE.Vector2(v.x ?? cur.x, v.y ?? cur.y);
+    const a = new THREE.Vector2(...this.pts[this.pts.length - 1]);
+    const d = cur.clone().sub(a);
+    if (this.type === 'rect' || this.type === 'ellipse') {
+      const w = v.w ?? Math.abs(d.x), h = v.h ?? Math.abs(d.y);
+      return new THREE.Vector2(a.x + (d.x < 0 ? -w : w), a.y + (d.y < 0 ? -h : h));
+    }
+    let ang = Math.atan2(d.y, d.x);
+    if (d.lengthSq() < 1e-9) ang = 0;
+    if (this.type === 'circle' || this.type === 'polygon') {
+      const r = v.r ?? d.length();
+      return new THREE.Vector2(a.x + r * Math.cos(ang), a.y + r * Math.sin(ang));
+    }
+    const L = v.L ?? d.length();
+    if (v.ang !== null) ang = THREE.MathUtils.degToRad(v.ang);
+    return new THREE.Vector2(a.x + L * Math.cos(ang), a.y + L * Math.sin(ang));
+  }
+  liveHud() {
+    const cur = this.cur;
+    if (!cur) return;
+    if (!this.pts.length) return this.t.hud.live({ x: cur.x, y: cur.y });
+    const a = new THREE.Vector2(...this.pts[this.pts.length - 1]);
+    const d = cur.clone().sub(a);
+    this.t.hud.live({ w: Math.abs(d.x), h: Math.abs(d.y), r: d.length(), L: d.length(), ang: THREE.MathUtils.radToDeg(Math.atan2(d.y, d.x)) });
+  }
+  enterTyped(v) {
+    if (!this.matrix) this.matrix = this.t.vp.wpMatrix.clone();
+    const typed = this.t.hud.anyDirty();
+    if (this.multi && this.pts.length >= 3 && !typed) return this.finish();
+    if (!this.cur && !typed) return;
+    this.addPoint(this.eff());
+  }
+  addPoint(p) {
+    if (this.multi) {
+      const last = this.pts[this.pts.length - 1];
+      if (!last || Math.hypot(last[0] - p.x, last[1] - p.y) > 1e-6) this.pts.push([p.x, p.y]);
+      this.openHud();
+      this.preview();
+      return;
+    }
+    if (!this.pts.length) { this.pts.push([p.x, p.y]); this.openHud(); this.preview(); return; }
+    const a = new THREE.Vector2(...this.pts[0]);
+    if (a.distanceTo(p) < 1e-6) return;
+    this.commit(this.shapeFrom(a, p));
+  }
+  end() { this.labelObj?.removeFromParent(); this.labelObj?.element.remove(); }
   choosePlane(ev) {
     const hit = this.t.vp.pick(ev);
     if (hit?.item.kind === 'sketch') return new THREE.Matrix4().fromArray(hit.item.matrix);
@@ -237,10 +361,14 @@ export class SketchTool {
     return p;
   }
   move(ev) {
+    this.lastEv = ev;
     const p = this.point(ev);
     if (!p) return;
     this.cursor.position.copy(p.world);
     this.cur = p.local;
+    if (!this.matrix) this.hoverMatrix = p.matrix;
+    this.t.hud.at(ev.clientX, ev.clientY);
+    this.liveHud();
     this.preview();
   }
   shapeFrom(a, b) {
@@ -263,17 +391,18 @@ export class SketchTool {
   preview() {
     const g = this.group;
     g.clear();
-    if (!this.matrix || !this.cur) { this.labelObj.element.style.display = 'none'; return; }
+    if (!this.matrix || (!this.cur && !this.t.hud.anyDirty())) { this.labelObj.element.style.display = 'none'; return; }
     g.matrix.copy(this.matrix); g.matrixWorldNeedsUpdate = true;
     let contours = [], open = null;
-    const multi = this.type === 'polyline' || this.type === 'spline';
+    const multi = this.multi;
+    const cur = this.eff();
     if (multi) {
-      const pts = [...this.pts, [this.cur.x, this.cur.y]];
+      const pts = [...this.pts, [cur.x, cur.y]];
       if (pts.length >= 3) contours = sketchContours({ type: this.type, pts });
       else open = pts;
     } else if (this.pts.length) {
       const a = new THREE.Vector2(...this.pts[0]);
-      contours = sketchContours(this.shapeFrom(a, this.cur));
+      contours = sketchContours(this.shapeFrom(a, cur));
     }
     const mat = new THREE.LineBasicMaterial({ color: 0xff6d00, depthTest: false });
     for (const c of contours) {
@@ -291,30 +420,22 @@ export class SketchTool {
     // 尺寸標籤
     if (this.pts.length) {
       const last = new THREE.Vector2(...this.pts[multi ? this.pts.length - 1 : 0]);
-      this.labelObj.element.textContent = this.dimText(last, this.cur);
+      this.labelObj.element.textContent = this.dimText(last, cur);
       this.labelObj.element.style.display = '';
-      this.labelObj.position.set(this.cur.x, this.cur.y, 0).applyMatrix4(this.matrix);
+      this.labelObj.position.set(cur.x, cur.y, 0).applyMatrix4(this.matrix);
     }
   }
   click(ev) {
     const p = this.point(ev);
     if (!p) return;
     if (!this.matrix) this.matrix = p.matrix;
-    const multi = this.type === 'polyline' || this.type === 'spline';
-    if (multi) {
-      if (this.pts.length >= 3) {
-        const f = new THREE.Vector2(...this.pts[0]);
-        if (f.distanceTo(p.local) < Math.max(1, this.t.vp.snap)) return this.finish();
-      }
-      const last = this.pts[this.pts.length - 1];
-      if (!last || last[0] !== p.local.x || last[1] !== p.local.y) this.pts.push([p.local.x, p.local.y]);
-      this.preview();
-      return;
+    this.cur = p.local;
+    if (this.multi && this.pts.length >= 3) {
+      const f = new THREE.Vector2(...this.pts[0]);
+      if (f.distanceTo(p.local) < Math.max(1, this.t.vp.snap)) return this.finish();
     }
-    if (!this.pts.length) { this.pts.push([p.local.x, p.local.y]); return; }
-    const a = new THREE.Vector2(...this.pts[0]);
-    if (a.distanceTo(p.local) < 1e-6) return;
-    this.commit(this.shapeFrom(a, p.local));
+    // 若有打數字，以數字為準；否則用點選位置
+    this.addPoint(this.t.hud.anyDirty() ? this.eff() : p.local);
   }
   dblclick() { if (this.pts.length >= 3) this.finish(); }
   finish() {
@@ -330,15 +451,17 @@ export class SketchTool {
     this.pts = [];
     this.group.clear();
     this.labelObj.element.style.display = 'none';
+    this.openHud();
   }
   key(ev) {
     if (ev.key === 'Escape') {
-      if (this.pts.length) { this.pts = []; this.preview(); }
+      if (this.pts.length) { this.pts = []; this.openHud(); this.preview(); }
       else this.t.select();
       return true;
     }
-    if (ev.key === 'Enter') { this.finish(); return true; }
-    if (ev.key === 'Backspace' && this.pts.length) { this.pts.pop(); this.preview(); return true; }
+    if (isNumKey(ev)) return this.t.hud.typeChar(ev.key);
+    if (ev.key === 'Enter') { this.enterTyped(this.t.hud.values()); return true; }
+    if (ev.key === 'Backspace' && this.pts.length) { this.pts.pop(); this.openHud(); this.preview(); return true; }
   }
 }
 

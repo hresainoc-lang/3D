@@ -139,3 +139,14 @@ main { flex: 1; display: flex; min-height: 0; }
   .tsep { margin: 0 3px; }
 }
 @media (max-width: 1000px) { #side { width: 220px; } #dialog { right: 10px; } }
+
+.numhud { position: absolute; z-index: 30; background: rgba(250,251,252,.97); border: 1px solid #9aa3ad; border-radius: 8px; padding: 6px 8px; box-shadow: 0 3px 12px rgba(0,0,0,.2); font-size: 12px; min-width: 150px; }
+.numhud.fixed { box-shadow: 0 2px 8px rgba(0,0,0,.15); }
+.nh-title { font-weight: 700; color: #1f5f8b; margin-bottom: 4px; }
+.nh-row { display: flex; align-items: center; gap: 6px; margin: 3px 0; }
+.nh-l { width: 52px; color: #4a5560; }
+.nh-row input { width: 70px; border: 1px solid #b9c2ca; border-radius: 4px; padding: 3px 5px; font-size: 13px; text-align: right; }
+.nh-row input:focus { outline: 2px solid #3fa3df; border-color: #3fa3df; }
+.nh-u { color: #6b7785; }
+.nh-tip { color: #8a949d; font-size: 11px; margin-top: 4px; }
+.gz-input[hidden], .numhud[hidden] { display: none; }
