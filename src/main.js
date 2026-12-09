@@ -4,7 +4,7 @@ import { initGeom, PRIMS, PARAM_LABELS, settings, getGeometry, getManifold, text
 import { Doc, PALETTE } from './doc.js';
 import { Viewport } from './viewport.js';
 import { Ops } from './ops.js';
-import { Tools, PlaceTool, SketchTool, MeasureTool, PressPullTool, WorkplaneTool, SnapTool, sketchContours } from './tools.js';
+import { Tools, AlignTool, PlaceTool, SketchTool, MeasureTool, PressPullTool, WorkplaneTool, SnapTool, sketchContours } from './tools.js';
 import { ICONS } from './icons.js';
 import { exportSTL, exportOBJ, importMesh, download, pickFile } from './io.js';
 
@@ -193,7 +193,7 @@ function buildToolbar() {
     h('span', { class: 'tsep' }),
     flyGroup('transform', '變換', [
       ti('move', '移動／旋轉 (T)', () => setGizmo('move')),
-      ti('align', '對齊', alignDialog),
+      ti('align', '對齊 (L)', alignStart, 'align'),
       SEP(),
       ti('scale', '縮放 (S)', () => setGizmo('scale')),
       ti('drop', '落到工作平面 (D)', () => ops.drop()),
@@ -322,13 +322,9 @@ function screenshot() {
   const a = h('a', { href: vp.screenshot(), download: ($('#docname').value || '作品') + '.png' });
   document.body.append(a); a.click(); a.remove();
 }
-async function alignDialog() {
-  if (doc.selection.length < 2) return ui.toast('對齊需要先選取 2 個以上物件');
-  const r = await ui.form('對齊', [
-    { key: 'axis', label: '方向', type: 'select', value: 'x', options: [['x', 'X（左右）'], ['y', 'Y（前後）'], ['z', 'Z（上下）']] },
-    { key: 'mode', label: '對齊到', type: 'select', value: 'center', options: [['min', '最小（左／前／底）'], ['center', '置中'], ['max', '最大（右／後／頂）']] },
-  ]);
-  if (r) ops.align(r.axis, r.mode);
+function alignStart() {
+  if (doc.selection.length < 2) return ui.toast('對齊：請先選取 2 個以上物件（Shift+點選或左鍵框選）');
+  tools.set(new AlignTool(tools));
 }
 async function offsetDialog() {
   if (!ops.sketches().length) return ui.toast('請先選取草圖');
@@ -528,7 +524,7 @@ function helpDialog() {
     ['分組', '群組（Ctrl+G）讓多個零件一起移動，仍可取消群組（Ctrl+Shift+G）。'],
     ['推拉面', '點選實體上任一平面，輸入距離：正值往外長、負值往內挖（類似 123D 的 Press/Pull）。'],
     ['工作平面', '點選實體表面，可在斜面或側面上繼續放形體、畫草圖。'],
-    ['快捷鍵', 'T 移動／旋轉・S 縮放・D 落地・H 孔洞・F 全部顯示・M 量測・P 推拉・X 擠出・Del 刪除'],
+    ['快捷鍵', 'T 移動／旋轉・S 縮放・D 落地・H 孔洞・F 全部顯示・M 量測・L 對齊・P 推拉・X 擠出・Del 刪除'],
     ['', 'Ctrl+Z 復原・Ctrl+Y 重做・Ctrl+C/V 複製貼上・Ctrl+D 原地複製・Ctrl+G 群組・Ctrl+S 存檔・Esc 取消'],
     ['存檔', '作品會自動暫存在瀏覽器中。要交作業或換電腦請用「檔案 → 儲存專案」（.json），列印請匯出 STL。'],
   ];
@@ -804,6 +800,7 @@ document.addEventListener('keydown', (ev) => {
   if (k === 'h') return act(() => ops.toggleHole());
   if (k === 'f') return act(() => vp.fit(doc.selected().length ? doc.selected() : null));
   if (k === 'm') return act(() => tools.set(new MeasureTool(tools)));
+  if (k === 'l') return act(alignStart);
   if (k === 'p') return act(() => tools.set(new PressPullTool(tools)));
   if (k === 'x') return act(extrudeDialog);
   // 方向鍵微調

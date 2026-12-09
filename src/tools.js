@@ -691,3 +691,150 @@ export class WorkplaneTool {
   }
   key(ev) { if (ev.key === 'Escape') { this.t.select(); return true; } }
 }
+
+// ---------------- 對齊（123D 式：在選取範圍周圍點圓點） ----------------
+export class AlignTool {
+  constructor(t) {
+    this.t = t; this.id = 'align'; this.suspendGizmo = true;
+    this.hint = '對齊：滑鼠移到圓點上可預覽，點一下套用（X＝前方一排、Y＝左側一排、Z＝角落直排；兩端＝靠齊邊、中間＝置中）・可連續對齊多個方向・按 ✓ 或 Esc 完成・Shift+點物件可增減選取';
+  }
+  start() {
+    const vp = this.t.vp;
+    this.ui = document.createElement('div');
+    this.ui.className = 'align-ui';
+    vp.container.appendChild(this.ui);
+    this.ok = document.createElement('button');
+    this.ok.className = 'align-ok'; this.ok.title = '完成對齊'; this.ok.textContent = '✓';
+    this.ok.onclick = () => this.t.select();
+    this.ui.appendChild(this.ok);
+    this.build();
+    const loop = () => { if (!this.ui) return; this.place(); this.raf = requestAnimationFrame(loop); };
+    loop();
+  }
+  end() {
+    cancelAnimationFrame(this.raf);
+    this.unpreview();
+    this.ui?.remove(); this.ui = null;
+  }
+  build() {
+    const vp = this.t.vp;
+    this.unpreview();
+    vp.overlay.clear();
+    this.ui.querySelectorAll('.al-dot').forEach((d) => d.remove());
+    this.dots = [];
+    const sel = this.t.doc.selected();
+    if (sel.length < 2) {
+      this.ok.style.display = 'none';
+      this.t.ui.hint('對齊：請先選取 2 個以上物件（點物件、Shift+點加選或左鍵框選）');
+      return;
+    }
+    this.t.ui.hint(this.hint);
+    this.ok.style.display = '';
+    const b = vp.worldBox(sel);
+    this.box = b;
+    const { min: a, max: c } = b;
+    const z = a.z + 0.4;
+    const sx = c.x - a.x, sy = c.y - a.y;
+    const m = Math.max(6, 0.18 * Math.max(sx, sy, c.z - a.z));
+    // 底面範圍（淺藍）
+    const quad = new THREE.Mesh(new THREE.PlaneGeometry(sx || 0.1, sy || 0.1), new THREE.MeshBasicMaterial({ color: 0x1e88e5, transparent: true, opacity: 0.4, depthWrite: false, side: THREE.DoubleSide }));
+    quad.position.set((a.x + c.x) / 2, (a.y + c.y) / 2, z);
+    quad.raycast = () => {};
+    quad.renderOrder = 3;
+    vp.overlay.add(quad);
+    const V = (x, y, zz) => new THREE.Vector3(x, y, zz);
+    const cx = (a.x + c.x) / 2, cy = (a.y + c.y) / 2, cz = (a.z + c.z) / 2;
+    const seg = [
+      V(a.x, a.y, z), V(c.x, a.y, z), V(c.x, a.y, z), V(c.x, c.y, z), V(c.x, c.y, z), V(a.x, c.y, z), V(a.x, c.y, z), V(a.x, a.y, z),
+      V(cx, a.y, z), V(cx, c.y, z), V(a.x, cy, z), V(c.x, cy, z),
+    ];
+    const add = (axis, mode, pos, foot) => { seg.push(pos, foot); this.addDot(axis, mode, pos); };
+    // X：前方一排
+    add('x', 'min', V(a.x, a.y - m, z), V(a.x, a.y, z));
+    add('x', 'center', V(cx, a.y - m, z), V(cx, a.y, z));
+    add('x', 'max', V(c.x, a.y - m, z), V(c.x, a.y, z));
+    // Y：左側一排
+    add('y', 'min', V(a.x - m, a.y, z), V(a.x, a.y, z));
+    add('y', 'center', V(a.x - m, cy, z), V(a.x, cy, z));
+    add('y', 'max', V(a.x - m, c.y, z), V(a.x, c.y, z));
+    // Z：右前角直排
+    const zx = c.x + m * 0.7, zy = a.y - m * 0.7;
+    add('z', 'min', V(zx, zy, a.z), V(c.x, a.y, a.z));
+    add('z', 'center', V(zx, zy, cz), V(c.x, a.y, cz));
+    add('z', 'max', V(zx, zy, c.z), V(c.x, a.y, c.z));
+    seg.push(V(zx, zy, a.z), V(zx, zy, c.z));
+    const lines = new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints(seg), new THREE.LineBasicMaterial({ color: 0x333333, transparent: true, opacity: 0.8, depthTest: false }));
+    lines.renderOrder = 5;
+    lines.raycast = () => {};
+    vp.overlay.add(lines);
+    this.place();
+  }
+  addDot(axis, mode, pos) {
+    const d = document.createElement('div');
+    d.className = 'al-dot ax-' + axis;
+    const names = { x: { min: '靠左', center: '左右置中', max: '靠右' }, y: { min: '靠前', center: '前後置中', max: '靠後' }, z: { min: '靠底', center: '上下置中', max: '靠頂' } };
+    d.title = `${axis.toUpperCase()}：${names[axis][mode]}`;
+    d.onpointerenter = () => this.preview(axis, mode);
+    d.onpointerleave = () => this.unpreview();
+    d.onpointerdown = (e) => { e.stopPropagation(); e.preventDefault(); };
+    d.onclick = (e) => {
+      e.stopPropagation();
+      this.unpreview();
+      this.t.ops.align(axis, mode);
+      this.build();
+    };
+    this.ui.appendChild(d);
+    this.dots.push({ el: d, pos });
+  }
+  place() {
+    const vp = this.t.vp, r = vp.renderer.domElement.getBoundingClientRect(), cr = vp.container.getBoundingClientRect();
+    const toScr = (p) => { const v = p.clone().project(vp.camera); return [r.left - cr.left + (v.x + 1) / 2 * r.width, r.top - cr.top + (1 - v.y) / 2 * r.height, v.z]; };
+    for (const { el, pos } of this.dots || []) {
+      const [x, y, zz] = toScr(pos);
+      el.style.display = zz > 1 ? 'none' : '';
+      el.style.left = x + 'px'; el.style.top = y + 'px';
+    }
+    if (this.box && this.ok.style.display !== 'none') {
+      const b = this.box;
+      const [x, y] = toScr(new THREE.Vector3(b.min.x, (b.min.y + b.max.y) / 2, b.min.z));
+      this.ok.style.left = x - 70 + 'px'; this.ok.style.top = y + 'px';
+    }
+  }
+  preview(axis, mode) {
+    const vp = this.t.vp, sel = this.t.doc.selected();
+    const k = 'xyz'.indexOf(axis), all = this.box;
+    const pick = (b) => mode === 'min' ? b.min.getComponent(k) : mode === 'max' ? b.max.getComponent(k) : (b.min.getComponent(k) + b.max.getComponent(k)) / 2;
+    const target = pick(all);
+    this.previewed = [];
+    for (const it of sel) {
+      const rec = vp.objects.get(it.id);
+      if (!rec) continue;
+      const t = [0, 0, 0]; t[k] = target - pick(vp.worldBox([it]));
+      rec.obj.matrix.makeTranslation(...t).multiply(new THREE.Matrix4().fromArray(it.matrix));
+      rec.obj.matrixWorldNeedsUpdate = true;
+      this.previewed.push(it);
+    }
+  }
+  unpreview() {
+    const vp = this.t.vp;
+    for (const it of this.previewed || []) {
+      const rec = vp.objects.get(it.id);
+      if (rec) { rec.obj.matrix.fromArray(it.matrix); rec.obj.matrixWorldNeedsUpdate = true; }
+    }
+    this.previewed = null;
+  }
+  click(ev) {
+    const { doc, vp } = this.t;
+    const hit = vp.pick(ev);
+    if (!hit) { if (!ev.shiftKey) this.t.select(); return; }
+    const ids = this.t.app.expandGroup([hit.item.id]);
+    if (ev.shiftKey || ev.ctrlKey || ev.metaKey) {
+      doc.select(doc.selection.includes(hit.item.id) ? doc.selection.filter((x) => !ids.includes(x)) : [...new Set([...doc.selection, ...ids])]);
+    } else doc.select(ids);
+    this.build();
+  }
+  key(ev) {
+    if (ev.key === 'Escape' || ev.key === 'Enter') { this.t.select(); return true; }
+    return false;
+  }
+}

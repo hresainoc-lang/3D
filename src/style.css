@@ -152,3 +152,8 @@ main { flex: 1; display: flex; min-height: 0; }
 .gz-input[hidden], .numhud[hidden] { display: none; }
 .marquee { position: absolute; z-index: 20; display: none; pointer-events: none; border: 1px solid #1e88e5; background: rgba(30,136,229,.12); }
 .marquee.cross { border-style: dashed; border-color: #43a047; background: rgba(67,160,71,.12); }
+.align-ui { position: absolute; inset: 0; pointer-events: none; z-index: 15; }
+.al-dot { position: absolute; width: 14px; height: 10px; margin: -5px 0 0 -7px; border-radius: 50%; background: #3a3a3a; pointer-events: auto; cursor: pointer; box-shadow: 0 0 0 2px rgba(255,255,255,.6); transition: transform .1s; }
+.al-dot:hover { background: #ffb300; transform: scale(1.5); }
+.align-ok { position: absolute; width: 28px; height: 28px; margin-top: -14px; pointer-events: auto; border: 1px solid #2e7d32; border-radius: 4px; background: #43a047; color: #fff; font-size: 18px; font-weight: 700; line-height: 1; cursor: pointer; box-shadow: 0 0 0 2px #fff, 0 1px 4px rgba(0,0,0,.3); }
+.align-ok:hover { background: #2e7d32; }
