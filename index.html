@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>教學用 3D 建模工具</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 32 32%22%3E%3Crect width=%2232%22 height=%2232%22 rx=%226%22 fill=%22%23ff8c00%22/%3E%3Ctext x=%2216%22 y=%2222%22 font-size=%2214%22 text-anchor=%22middle%22 fill=%22white%22 font-family=%22Arial%22 font-weight=%22bold%22%3E3D%3C/text%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="/src/style.css" />
+</head>
+<body>
+  <header id="topbar">
+    <div class="brand"><span class="logo">3D</span><span>教學建模</span></div>
+    <nav id="menus"></nav>
+    <div class="spacer"></div>
+    <input id="docname" value="我的作品" title="作品名稱（匯出檔名）" />
+  </header>
+  <main>
+    <div id="viewport">
+      <div id="viewbar"></div>
+      <div id="loading">載入幾何引擎中…</div>
+    </div>
+    <aside id="side">
+      <section>
+        <h3>屬性</h3>
+        <div id="props"><p class="muted">尚未選取物件</p></div>
+      </section>
+      <section class="grow">
+        <h3>物件清單 <span id="count" class="muted"></span></h3>
+        <ul id="outliner"></ul>
+      </section>
+    </aside>
+  </main>
+  <footer id="statusbar">
+    <span id="hint"></span>
+    <div class="spacer"></div>
+    <label>移動吸附 <select id="snap"><option value="0">關</option><option>0.1</option><option>0.5</option><option selected>1</option><option>2</option><option>5</option><option>10</option></select> mm</label>
+    <label>旋轉吸附 <select id="rotsnap"><option value="0">關</option><option>5</option><option selected>15</option><option>45</option><option>90</option></select>°</label>
+    <label>曲面精細度 <select id="quality"><option value="24">低</option><option value="48" selected>中</option><option value="96">高</option></select></label>
+    <label>平台 <select id="gridsize"><option value="150">150</option><option value="200" selected>200</option><option value="256">256</option><option value="300">300</option><option value="500">500</option></select> mm</label>
+  </footer>
+  <div id="dialog" hidden></div>
+  <div id="toasts"></div>
+  <script type="module" src="/src/main.js"></script>
+</body>
+</html>
